@@ -39,9 +39,9 @@ cargo build --release --locked
 # binary is at target/release/bb
 ```
 
-Every push to `main` builds macOS and Linux archives that you can download from the Release workflow run’s **Artifacts** section.
+Every push to `main` builds macOS and Linux archives and publishes them with checksums on a tagged [GitHub Release](https://github.com/exbb123bb/bb/releases). You can also download the archives from the Release workflow run’s **Artifacts** section.
 
-Prebuilt release archives for macOS and Linux are also attached to tagged [GitHub Releases](https://github.com/exbb123bb/bb/releases).
+For these releases, the workflow adds its run number to the patch version in `Cargo.toml`. The resulting version appears in `bb --version`, the release tag, and the archive names. Reruns reuse the same version. Failed runs, tag pushes, and manual runs can leave gaps in the sequence. The workflow applies the version in the build checkout and tags the original commit on `main`.
 
 State (reviews, findings, usage, and UI preferences) is stored per machine in `~/.local/state/bb/reviews.sqlite` (override with `BB_DB`). Schema migrations advance SQLite `user_version` forward-only (currently v4) and older `bb` binaries reject newer versions: let active reviews finish before upgrading (opening the database with v4 interrupts in-flight v3 reviews so they must be rerun), and back up the configured database with SQLite's `.backup` command (for example `sqlite3 ~/.local/state/bb/reviews.sqlite ".backup reviews.sqlite.bak"`) so WAL state is captured if you may need to roll back. `bb worktree` and `bb adr` operate directly on Git and the filesystem without touching SQLite.
 
