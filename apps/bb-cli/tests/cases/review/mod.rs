@@ -74,10 +74,10 @@ impl Review {
     }
 
     fn manifest(&self) -> Option<std::path::PathBuf> {
-        fs::read_dir(self.repo.path.join(".bb"))
+        fs::read_dir(self.repo.path.join(".bb/reviews"))
             .ok()?
             .flatten()
-            .map(|e| e.path().join("state.json"))
+            .map(|e| e.path().join("main/review.json"))
             .find(|p| p.exists())
     }
     fn state(&self) -> Value {
@@ -1124,9 +1124,9 @@ fn worktree_state_is_ignored_and_recreating_the_checkout_discards_findings() {
     assert_eq!(run(&["config", "get", "review"])["runner"], "codex");
     let review = run(&["review", "run", "one", "--mode", "last-commit"]);
     assert_eq!(review["findings"].as_array().unwrap().len(), 1);
-    let dir = Path::new(path).join(".bb").join(field(&review, "scope"));
-    let state: Value = serde_json::from_slice(&fs::read(dir.join("state.json")).unwrap()).unwrap();
-    let doc = dir.join(state["documents"][0].as_str().unwrap());
+    let dir = Path::new(path).join(".bb/reviews/last-commit/topic");
+    let state: Value = serde_json::from_slice(&fs::read(dir.join("review.json")).unwrap()).unwrap();
+    let doc = dir.join(state["documents"][0]["path"].as_str().unwrap());
     assert_eq!(doc.extension().unwrap(), "md");
     assert!(fs::read_to_string(doc).unwrap().contains("\n## cause\n"));
     assert!(
@@ -1167,8 +1167,100 @@ fn refuses_symlinked_state_and_detects_modified_documents() {
     let doc = manifest
         .parent()
         .unwrap()
-        .join(f.state()["documents"][0].as_str().unwrap());
+        .join(f.state()["documents"][0]["path"].as_str().unwrap());
     fs::write(&doc, "changed").unwrap();
-    f.fail(&["findings", "list"], "modified outside bb");
+    f.fail(&["findings", "list"], "Invalid finding");
     assert_eq!(fs::read_to_string(doc).unwrap(), "changed");
+}
+
+#[test]
+fn init_is_idempotent_from_a_subdirectory_and_preserves_existing_reviews() {
+    let f = Review::new();
+    let nested = f.repo.path.join("nested");
+    fs::create_dir(&nested).unwrap();
+    let state = parse(&stdout(f.json_cmd(&["init"]).current_dir(&nested)));
+    let root = f.repo.path.join(".bb");
+    assert_eq!(state["path"], root.to_str().unwrap());
+    assert_eq!(
+        state["id"],
+        fs::read_to_string(root.join("worktree-id")).unwrap()
+    );
+    for name in [
+        "cache",
+        "reviews/branch",
+        "reviews/last-commit",
+        "reviews/uncommitted",
+    ] {
+        assert!(root.join(name).is_dir());
+    }
+    assert_eq!(f.bb(&["wt", "list"])["worktrees"][0]["id"], state["id"]);
+    let saved = f.seed(&["one"]);
+    assert_eq!(f.bb(&["init"]), state);
+    assert_eq!(f.findings(), saved["findings"]);
+    assert!(!f.repo.git(["status", "--porcelain"]).contains(".bb"));
+}
+
+#[test]
+fn editable_markdown_is_the_source_for_prose_and_invalidates_old_claims() {
+    let f = Review::new();
+    let saved = f.seed(&["one"]);
+    let key = key(&saved, "one");
+    let original = &saved["findings"][0];
+    let path = f
+        .manifest()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join(format!("{key}.md"));
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("\"title\""));
+    let edited = text
+        .replace("# one\n", "# Edited title\n")
+        .replace("\"clear\"", "\"queued\"");
+    fs::write(&path, format!("{edited}An external note\n\n## More\n")).unwrap();
+    let row = &f.findings()[0];
+    assert_eq!(row["title"], "Edited title");
+    assert_eq!(row["mark"], "queued");
+    assert_eq!(row["note"], "An external note\n\n## More");
+    assert_ne!(row["revision"], original["revision"]);
+    assert_eq!(row["revision"], f.findings()[0]["revision"]);
+    f.fail(
+        &[
+            "fix",
+            "claim",
+            &format!("{key}@{}", field(original, "revision")),
+        ],
+        "Feedback changed",
+    );
+    let claim = f.bb(&["fix", "claim", key]);
+    let edited = fs::read_to_string(&path)
+        .unwrap()
+        .replace("Edited title", "Changed during claim");
+    fs::write(&path, edited).unwrap();
+    f.bb(&["fix", "finish", field(&claim, "id"), "--sent"]);
+    assert_eq!(f.findings()[0]["mark"], "queued");
+    f.mark(key, "dismissed");
+    assert!(
+        fs::read_to_string(path)
+            .unwrap()
+            .contains("# Changed during claim")
+    );
+}
+
+#[test]
+fn switching_branches_separates_readable_review_directories() {
+    let f = Review::new();
+    let original = f.seed(&["one"]);
+    f.repo.git(["switch", "-c", "feat/topic"]);
+    assert_eq!(f.findings(), json!([]));
+    let second = f.seed(&["one"]);
+    let mode = field(&second, "mode");
+    assert!(
+        f.repo
+            .path
+            .join(format!(".bb/reviews/{mode}/feat%2Ftopic/review.json"))
+            .exists()
+    );
+    f.repo.git(["switch", "main"]);
+    assert_eq!(f.findings(), original["findings"]);
 }

@@ -330,10 +330,8 @@ fn now_unix_secs() -> u64 {
 }
 
 fn cache_path(main_path: &str) -> Option<PathBuf> {
-    let git_dir = Path::new(main_path).join(".git");
-    git_dir
-        .is_dir()
-        .then(|| git_dir.join("bb-worktree-conflicts.json"))
+    crate::store::initialize_worktree(main_path).ok()?;
+    Some(Path::new(main_path).join(".bb/cache/conflicts.json"))
 }
 
 fn hex_decode(hex: &str) -> Option<Vec<u8>> {

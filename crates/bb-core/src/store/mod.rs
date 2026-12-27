@@ -51,7 +51,8 @@ pub(crate) struct Comparison {
     claim: Option<claims::Claim>,
     latest_batch: String,
     usage: Vec<Value>,
-    documents: Vec<String>,
+    worktree_id: String,
+    documents: Vec<records::Document>,
     #[serde(skip)]
     items: Vec<records::Item>,
 }
@@ -110,7 +111,7 @@ pub fn worktree_id(repo: &str) -> Option<String> {
     Some(uuid::Uuid::try_parse_ascii(&id).ok()?.to_string())
 }
 
-fn initialize(root: &Path) -> Result<()> {
+fn initialize(root: &Path) -> Result<String> {
     let ignore = root.join(".gitignore");
     match read_file(&ignore)? {
         None => {
@@ -124,19 +125,30 @@ fn initialize(root: &Path) -> Result<()> {
         Some(bytes) => ensure!(bytes == b"*\n", "Unexpected .bb/.gitignore"),
     }
     let id = root.join("worktree-id");
-    if let Some(bytes) = read_file(&id)? {
-        uuid::Uuid::try_parse_ascii(&bytes).context("Invalid .bb/worktree-id")?;
+    let uuid = if let Some(bytes) = read_file(&id)? {
+        uuid::Uuid::try_parse_ascii(&bytes).context("Invalid .bb/worktree-id")?
     } else {
-        publish(&id, uuid::Uuid::new_v4().to_string().as_bytes())?;
-    }
-    Ok(())
+        let uuid = uuid::Uuid::new_v4();
+        publish(&id, uuid.to_string().as_bytes())?;
+        uuid
+    };
+    Ok(uuid.to_string())
 }
 
-pub fn initialize_worktree(repo: &str) -> Result<()> {
+pub fn initialize_worktree(repo: &str) -> Result<String> {
     let root = Path::new(repo).join(".bb");
     let _lock = directory(&root, true)?;
-    initialize(&root)
+    let id = initialize(&root)?;
+    let _cache = directory(&root.join("cache"), true)?;
+    let reviews = root.join("reviews");
+    let _reviews = directory(&reviews, true)?;
+    for mode in MODES {
+        directory(&reviews.join(mode), true)?;
+    }
+    Ok(id)
 }
+
+const MODES: [&str; 3] = ["branch", "uncommitted", "last-commit"];
 
 impl Db {
     pub fn open() -> Result<Self> {
@@ -189,11 +201,22 @@ impl Db {
             root.symlink_metadata()?.is_dir(),
             "Expected a .bb directory"
         );
-        let dir = root.join("shared");
-        let Some(_lock) = directory(&dir, write)? else {
+        // A separate lock lets a fix acknowledge its launch while holding the review lock.
+        let id = root.join("worktree-id");
+        if !write && !id.try_exists()? {
             return f(&mut Settings::default());
-        };
-        let path = dir.join("settings.json");
+        }
+        ensure!(id.symlink_metadata()?.is_file(), "Invalid worktree ID");
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NOFOLLOW)
+            .open(id)?;
+        if write {
+            lock.lock()?;
+        } else {
+            lock.lock_shared()?;
+        }
+        let path = root.join("settings.json");
         let mut data: Settings = read_file(&path)?
             .map(|b| serde_json::from_slice(&b))
             .transpose()?
@@ -228,7 +251,7 @@ impl Db {
 
 impl Comparison {
     fn manifest(dir: &Path) -> Result<Self> {
-        let mut state: Self = read_file(&dir.join("state.json"))?
+        let mut state: Self = read_file(&dir.join("review.json"))?
             .map(|b| serde_json::from_slice(&b))
             .transpose()?
             .unwrap_or_default();
@@ -241,64 +264,122 @@ impl Comparison {
     }
     fn load(dir: &Path) -> Result<Self> {
         let mut state = Self::manifest(dir)?;
-        for name in &state.documents {
-            state.items.push(records::Item::read(dir, name)?);
+        for doc in &mut state.documents {
+            state.items.push(doc.read(dir)?);
         }
         Ok(state)
     }
     fn save(&mut self, dir: &Path) -> Result<()> {
-        // Publish immutable documents before switching the manifest. Readers hold the
-        // directory lock until they finish loading the referenced generation.
-        let old = std::mem::take(&mut self.documents);
-        for item in &self.items {
-            let (name, body) = item.document()?;
-            if !old.contains(&name) {
-                publish(&dir.join(&name), body.as_bytes())?;
-            }
-            self.documents.push(name);
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        let documents = self
+            .items
+            .iter()
+            .map(records::Item::document)
+            .collect::<Result<Vec<_>>>()?;
+        let old = std::mem::replace(&mut self.documents, documents);
+        let manifest = serde_json::to_vec_pretty(self)?;
+        if old == self.documents {
+            return publish(&dir.join("review.json"), &manifest);
         }
-        publish(&dir.join("state.json"), &serde_json::to_vec_pretty(self)?)?;
-        for name in old {
-            if !self.documents.contains(&name) {
-                let _ = fs::remove_file(dir.join(name));
-            }
+        // Swap the complete snapshot so even a multi-finding update has a single commit point.
+        let staged = tempfile::Builder::new()
+            .prefix(".pending-")
+            .tempdir_in(dir.parent().unwrap())?;
+        for (doc, item) in self.documents.iter().zip(&self.items) {
+            let path = staged.path().join(&doc.path);
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, item.markdown()?)?;
         }
+        fs::write(staged.path().join("review.json"), manifest)?;
+        records::verify_snapshot(dir, &old)?;
+        renameat_with(CWD, staged.path(), CWD, dir, RenameFlags::EXCHANGE)
+            .context("Cannot atomically exchange review directories")?;
         Ok(())
     }
 }
 
+// Encode branch names as a single portable component, including on case-insensitive filesystems.
+fn branch_folder(name: &str) -> String {
+    let mut folder = String::new();
+    for byte in name.bytes() {
+        if byte.is_ascii_lowercase()
+            || byte.is_ascii_digit()
+            || matches!(byte, b'-' | b'_')
+            || byte == b'.' && !folder.is_empty()
+        {
+            folder.push(byte as char);
+        } else {
+            folder.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    if folder.len() > 240 {
+        use sha2::{Digest, Sha256};
+        folder = format!(
+            "{}~{}",
+            &folder[..150],
+            crate::hex::encode(&Sha256::digest(name))
+        );
+    }
+    if folder.is_empty() {
+        return "detached~".into();
+    }
+    folder
+}
+
 impl Store {
+    fn with_state<T>(
+        &self,
+        write: bool,
+        load: fn(&Path) -> Result<Comparison>,
+        f: impl FnOnce(&mut Comparison) -> Result<T>,
+    ) -> Result<T> {
+        let root = self.db.root(&self.target.repo);
+        let Some(_lock) = directory(&root, write)? else {
+            return f(&mut Comparison::default());
+        };
+        let id = if write {
+            initialize(&root)?
+        } else {
+            let Some(bytes) = read_file(&root.join("worktree-id"))? else {
+                return f(&mut Comparison::default());
+            };
+            uuid::Uuid::try_parse_ascii(&bytes)?.to_string()
+        };
+        let mut dir = root;
+        let mode = self.target.mode.as_str();
+        for part in ["reviews", mode, &branch_folder(&self.target.branch)] {
+            dir.push(part);
+            if directory(&dir, write)?.is_none() {
+                return f(&mut Comparison::default());
+            }
+        }
+        let mut state = load(&dir).with_context(|| format!("Reading {}", dir.display()))?;
+        if !state.worktree_id.is_empty() {
+            ensure!(
+                state.worktree_id == id && state.branch == self.target.branch && state.mode == mode,
+                "Review belongs to another checkout or branch"
+            );
+        }
+        state.worktree_id = id;
+        state.branch = self.target.branch.clone();
+        state.mode = mode.into();
+        let result = f(&mut state)?;
+        if write {
+            state.save(&dir)?;
+        }
+        Ok(result)
+    }
     fn read_state<T>(
         &self,
         load: fn(&Path) -> Result<Comparison>,
         f: impl FnOnce(&Comparison) -> Result<T>,
     ) -> Result<T> {
-        let root = self.db.root(&self.target.repo);
-        let Some(_lock) = directory(&root, false)? else {
-            return f(&Comparison::default());
-        };
-        let dir = root.join(self.target.scope());
-        let Some(_scope) = directory(&dir, false)? else {
-            return f(&Comparison::default());
-        };
-        let state = load(&dir).with_context(|| format!("Reading {}", dir.display()))?;
-        f(&state)
+        self.with_state(false, load, |s| f(s))
     }
     fn read<T>(&self, f: impl FnOnce(&Comparison) -> Result<T>) -> Result<T> {
         self.read_state(Comparison::load, f)
     }
     pub(crate) fn write<T>(&self, f: impl FnOnce(&mut Comparison) -> Result<T>) -> Result<T> {
-        let root = self.db.root(&self.target.repo);
-        let _lock = directory(&root, true)?.context("Missing .bb directory")?;
-        initialize(&root)?;
-        let dir = root.join(self.target.scope());
-        let _scope = directory(&dir, true)?.context("Missing comparison directory")?;
-        let mut state =
-            Comparison::load(&dir).with_context(|| format!("Reading {}", dir.display()))?;
-        state.branch = self.target.branch.clone();
-        state.mode = self.target.mode.as_str().into();
-        let result = f(&mut state)?;
-        state.save(&dir)?;
-        Ok(result)
+        self.with_state(true, Comparison::load, f)
     }
 }

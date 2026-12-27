@@ -16,11 +16,11 @@ from pathlib import Path
 cli = sys.argv[1]
 scenario = sys.argv[2] if len(sys.argv) > 2 else "all"
 home = Path(os.environ["HOME"])
-settings = Path.cwd() / ".bb/shared/settings.json"
+settings = Path.cwd() / ".bb/settings.json"
 
 
 def state():
-    return json.loads(next(Path.cwd().parent.glob(".bb/*/state.json")).read_text())
+    return json.loads(next(Path.cwd().parent.glob(".bb/reviews/*/*/review.json")).read_text())
 
 
 def findings():

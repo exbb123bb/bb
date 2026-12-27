@@ -47,9 +47,7 @@ impl Finding {
     }
 }
 
-#[derive(Serialize, Deserialize)]
 pub(super) struct Item {
-    #[serde(flatten)]
     pub finding: Finding,
     pub version: i64,
     pub decision: u64,
@@ -73,51 +71,217 @@ impl Item {
         self.serial += 1;
         self.decision += 1;
     }
-    pub fn document(&self) -> Result<(String, String)> {
+    pub fn markdown(&self) -> Result<String> {
         let f = &self.finding;
-        let mut body = format!(
+        let meta =
+            json!({"file":f.file,"line":f.line,"severity":f.severity,"kind":f.kind,"mark":f.mark});
+        let mut text = format!(
             "---\n{}\n---\n# {}\n",
-            serde_json::to_string_pretty(self)?,
-            f.title
+            serde_json::to_string_pretty(&meta)?,
+            escape(&f.title)
         );
-        if let Some(sections) = f.sections.as_object() {
-            for (label, text) in sections {
-                body.push_str(&format!(
-                    "\n## {label}\n\n{}\n",
-                    text.as_str().unwrap_or_default()
-                ));
-            }
+        for (label, value) in f
+            .sections
+            .as_object()
+            .ok_or_else(|| anyhow!("Invalid finding sections"))?
+        {
+            text.push_str(&format!(
+                "\n## {label}\n\n{}\n",
+                escape(value.as_str().unwrap_or_default())
+            ));
         }
-        for (label, text) in [
-            ("Suggestion", f.suggestion.as_deref()),
-            ("Notes", Some(f.note.as_str())),
-        ] {
-            if let Some(text) = text.filter(|s| !s.is_empty()) {
-                body.push_str(&format!("\n## {label}\n\n{text}\n"));
-            }
+        if let Some(value) = &f.suggestion {
+            text.push_str(&format!("\n## Suggestion\n\n{}\n", escape(value)));
         }
-        Ok((
-            format!("{}.md", crate::hex::encode(&Sha256::digest(&body))),
-            body,
-        ))
+        text.push_str("\n## Notes\n\n");
+        if !f.note.is_empty() {
+            text.push_str(&f.note);
+            text.push('\n');
+        }
+        Ok(text)
     }
-    pub fn read(dir: &Path, name: &str) -> Result<Self> {
+    pub fn document(&self) -> Result<Document> {
+        let path = format!("{}.md", self.key());
+        components(&path)?;
+        Ok(Document {
+            path,
+            version: self.version,
+            decision: self.decision,
+            serial: self.serial,
+            digest: digest(self.markdown()?.as_bytes()),
+        })
+    }
+}
+
+// Protect headings embedded in provider prose. The final Notes section is free-form.
+fn escape(text: &str) -> String {
+    text.split('\n')
+        .map(|line| {
+            if line.trim_start_matches('\\').starts_with("## ") {
+                format!("\\{line}")
+            } else {
+                line.into()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+fn unescape(text: &str) -> String {
+    text.split('\n')
+        .map(|line| {
+            if line.trim_start_matches('\\').starts_with("## ") {
+                line.strip_prefix('\\').unwrap_or(line)
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+pub(super) struct Document {
+    pub path: String,
+    version: i64,
+    decision: u64,
+    serial: i64,
+    digest: String,
+}
+fn digest(bytes: &[u8]) -> String {
+    crate::hex::encode(&Sha256::digest(bytes))
+}
+
+fn components(path: &str) -> Result<(&str, &str)> {
+    let (reviewer, id) = path
+        .strip_suffix(".md")
+        .and_then(|s| s.split_once('/'))
+        .ok_or_else(|| anyhow!("Invalid finding path"))?;
+    for part in [reviewer, id] {
         ensure!(
-            name.strip_suffix(".md")
-                .is_some_and(|id| id.len() == 64 && id.bytes().all(|c| c.is_ascii_hexdigit())),
-            "Invalid finding filename"
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
+            "Invalid finding path"
         );
-        let bytes = read_file(&dir.join(name))?.ok_or_else(|| anyhow!("Missing finding {name}"))?;
+    }
+    Ok((reviewer, id))
+}
+impl Document {
+    pub fn read(&mut self, dir: &Path) -> Result<Item> {
+        let (reviewer, id) = components(&self.path)?;
         ensure!(
-            format!("{}.md", crate::hex::encode(&Sha256::digest(&bytes))) == name,
-            "Finding {name} modified outside bb"
+            dir.join(reviewer).symlink_metadata()?.is_dir(),
+            "Invalid reviewer directory"
         );
-        let (header, _) = std::str::from_utf8(&bytes)?
+        let bytes = read_file(&dir.join(&self.path))?
+            .ok_or_else(|| anyhow!("Missing finding {}", self.path))?;
+        let text = std::str::from_utf8(&bytes)?.replace("\r\n", "\n");
+        let (header, body) = text
             .strip_prefix("---\n")
-            .and_then(|s| s.split_once("\n---\n"))
-            .ok_or_else(|| anyhow!("Invalid finding"))?;
-        Ok(serde_json::from_str(header)?)
+            .and_then(|s| s.split_once("\n---\n# "))
+            .ok_or_else(|| anyhow!("Invalid finding {}", self.path))?;
+        let mut meta: Value = serde_json::from_str(header)?;
+        let fields = meta
+            .as_object()
+            .ok_or_else(|| anyhow!("Invalid finding metadata"))?;
+        ensure!(
+            fields
+                .keys()
+                .all(|key| matches!(key.as_str(), "mark" | "file" | "line" | "severity" | "kind")),
+            "Unexpected finding metadata"
+        );
+        ensure!(
+            meta["line"].is_null() || meta["line"].as_i64().is_some_and(|n| n > 0),
+            "Invalid finding line"
+        );
+        let _: Mark = serde_json::from_value(meta["mark"].clone())?;
+        ensure!(
+            matches!(
+                meta["severity"].as_str(),
+                Some("info" | "minor" | "major" | "critical")
+            ),
+            "Invalid severity"
+        );
+        let (body, note) = body
+            .split_once("\n\n## Notes\n")
+            .ok_or_else(|| anyhow!("Missing Notes heading"))?;
+        let note = note.strip_prefix('\n').unwrap_or(note);
+        let mut parts = body.split("\n\n## ");
+        let title = unescape(parts.next().unwrap_or_default());
+        ensure!(!title.trim().is_empty(), "Missing finding title");
+        let mut sections = json!({});
+        let mut suggestion = None;
+        for part in parts {
+            let (label, value) = part
+                .split_once('\n')
+                .ok_or_else(|| anyhow!("Invalid finding section"))?;
+            let value = unescape(value.strip_prefix('\n').unwrap_or(value));
+            if label == "Suggestion" {
+                ensure!(suggestion.is_none(), "Duplicate Suggestion heading");
+                suggestion = Some(value);
+            } else {
+                ensure!(
+                    !label.is_empty() && sections.get(label).is_none(),
+                    "Invalid finding section"
+                );
+                sections[label] = json!(value);
+            }
+        }
+        meta["reviewer"] = json!(reviewer);
+        meta["id"] = json!(id);
+        meta["key"] = json!(format!("{reviewer}/{id}"));
+        meta["title"] = json!(title);
+        meta["sections"] = sections;
+        meta["suggestion"] = json!(suggestion);
+        meta["note"] = json!(note.strip_suffix('\n').unwrap_or(note));
+        let mut item = Item {
+            finding: serde_json::from_value(meta)?,
+            version: self.version,
+            decision: self.decision,
+            serial: self.serial,
+        };
+        let actual = digest(&bytes);
+        if actual != self.digest {
+            // A direct edit must invalidate outstanding previews and claims even before
+            // another bb write. Repeated reads of the same edit return the same revision.
+            let new = digest(format!("{}:{actual}", self.serial).as_bytes());
+            item.version = i64::from_str_radix(&new[..12], 16)?;
+            item.serial = item.version;
+            self.digest = actual;
+        }
+        Ok(item)
     }
+}
+
+pub(super) fn verify_snapshot(dir: &Path, old: &[Document]) -> Result<()> {
+    let expected: HashMap<_, _> = old.iter().map(|d| (d.path.as_str(), &d.digest)).collect();
+    let mut count = 0;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name() == "review.json" {
+            continue;
+        }
+        ensure!(
+            entry.file_type()?.is_dir(),
+            "Unexpected review file {}",
+            entry.path().display()
+        );
+        for file in std::fs::read_dir(entry.path())? {
+            let path = file?.path();
+            let relative = path.strip_prefix(dir)?.to_str().unwrap_or_default();
+            let bytes = read_file(&path)?.ok_or_else(|| anyhow!("Finding removed"))?;
+            ensure!(
+                expected
+                    .get(relative)
+                    .is_some_and(|hash| **hash == digest(&bytes)),
+                "Unexpected or modified finding {relative}"
+            );
+            count += 1;
+        }
+    }
+    ensure!(count == old.len(), "Findings changed during save");
+    Ok(())
 }
 pub(super) fn result(s: &Comparison, name: &str) -> Value {
     let Some(mut review) = s.reviews.get(name).cloned() else {

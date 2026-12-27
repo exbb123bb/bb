@@ -44,6 +44,8 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Initialize local bb state in this worktree
+    Init,
     /// Browse and triage Oracle reviews interactively
     Ui {
         /// Follow the active worktree path written to this file

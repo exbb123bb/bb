@@ -28,7 +28,7 @@ impl Repo {
         let bin = home.join("bin");
         fs::create_dir_all(&bin).unwrap();
         fs::create_dir(&path).unwrap();
-        let settings = path.join(".bb/shared/settings.json");
+        let settings = path.join(".bb/settings.json");
         let repo = Self {
             root,
             home,

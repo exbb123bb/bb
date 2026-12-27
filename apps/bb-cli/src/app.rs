@@ -49,6 +49,10 @@ pub fn dispatch(args: &Cli) -> Result<(Value, bool)> {
         ensure!(!args.json, "--json requires --headless for bb fix run");
     }
     let repo = git::repo()?;
+    if let Command::Init = cmd {
+        let id = crate::store::initialize_worktree(&repo)?;
+        return ok(json!({"path":std::path::Path::new(&repo).join(".bb"),"id":id}));
+    }
     if let Command::Ui { follow_worktree } = cmd {
         ensure!(
             !args.json && args.mode.is_none() && args.scope.is_none() && args.ui_launch.is_none(),

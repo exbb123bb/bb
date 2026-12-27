@@ -43,58 +43,82 @@ impl Db {
         };
         let mut latest_usage = None;
         let mut phase = None;
-        for entry in std::fs::read_dir(root)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            if name.len() != 64 || !name.as_encoded_bytes().iter().all(u8::is_ascii_hexdigit) {
-                continue;
-            }
-            let dir = entry.path();
-            let Some(_scope) = directory(&dir, false)? else {
+        let reviews = root.join("reviews");
+        let Some(_reviews) = directory(&reviews, false)? else {
+            return Ok(out);
+        };
+        let id = super::read_file(&root.join("worktree-id"))?
+            .ok_or_else(|| anyhow::anyhow!("Missing worktree ID"))?;
+        let branch_folder = branch.filter(|b| !b.is_empty()).map(super::branch_folder);
+        for mode in super::MODES {
+            let parent = reviews.join(mode);
+            let Some(_mode) = directory(&parent, false)? else {
                 continue;
             };
-            let s = Comparison::load(&dir)?;
-            if s.mode.is_empty() || branch.is_some_and(|b| !b.is_empty() && s.branch != b) {
-                continue;
-            }
-            let mode = s.mode.parse()?;
-            out.running_jobs += s.jobs.len();
-            out.failed_jobs += s.failures.len();
-            out.completed_reviews += s.reviews.len();
-            out.active_fixes += usize::from(s.claim.is_some());
-            for job in s.jobs.values() {
-                phase = phase.max(Some((
-                    job.lease.lease_expires_at,
-                    job.lease.job_id.to_string(),
-                    job.phase.clone(),
-                )));
-            }
-            for row in s.usage {
-                let time = row["batchStartedAt"].as_u64();
-                if time >= latest_usage {
-                    latest_usage = time;
-                    out.latest_runner = row["runner"].as_str().map(String::from);
+            for entry in std::fs::read_dir(parent)? {
+                let entry = entry?;
+                if entry.file_name().as_encoded_bytes().starts_with(b".") {
+                    continue;
                 }
-            }
-            for item in s.items {
-                let f = item.finding;
-                if matches!(f.mark.as_str(), "clear" | "queued" | "fixing") {
-                    out.open_findings += 1;
-                    out.critical_findings += usize::from(f.severity == "critical");
-                    out.queued_findings += usize::from(f.mark == "queued");
-                    out.fixing_findings += usize::from(f.mark == "fixing");
+                if branch_folder
+                    .as_ref()
+                    .is_some_and(|name| entry.file_name() != name.as_str())
+                {
+                    continue;
                 }
-            }
-            for (reviewer, r) in s.reviews {
-                out.latest_activity_at = out.latest_activity_at.max(r["reviewedAt"].as_u64());
-                out.reviewed_records.push(ReviewedRecord {
-                    mode,
-                    reviewer,
-                    base: r["base"].as_str().unwrap_or_default().into(),
-                    tree: r["tree"].as_str().map(String::from),
-                    hash: r["hash"].as_str().unwrap_or_default().into(),
-                    config_hash: r["config"].as_str().unwrap_or_default().into(),
-                });
+                let dir = entry.path();
+                let Some(_scope) = directory(&dir, false)? else {
+                    continue;
+                };
+                let s = Comparison::load(&dir)?;
+                if s.mode.is_empty() {
+                    continue;
+                }
+                anyhow::ensure!(
+                    s.worktree_id.as_bytes() == id
+                        && s.mode == mode
+                        && entry.file_name() == super::branch_folder(&s.branch).as_str(),
+                    "Review belongs to another checkout or branch"
+                );
+                let mode = s.mode.parse()?;
+                out.running_jobs += s.jobs.len();
+                out.failed_jobs += s.failures.len();
+                out.completed_reviews += s.reviews.len();
+                out.active_fixes += usize::from(s.claim.is_some());
+                for job in s.jobs.values() {
+                    phase = phase.max(Some((
+                        job.lease.lease_expires_at,
+                        job.lease.job_id.to_string(),
+                        job.phase.clone(),
+                    )));
+                }
+                for row in s.usage {
+                    let time = row["batchStartedAt"].as_u64();
+                    if time >= latest_usage {
+                        latest_usage = time;
+                        out.latest_runner = row["runner"].as_str().map(String::from);
+                    }
+                }
+                for item in s.items {
+                    let f = item.finding;
+                    if matches!(f.mark.as_str(), "clear" | "queued" | "fixing") {
+                        out.open_findings += 1;
+                        out.critical_findings += usize::from(f.severity == "critical");
+                        out.queued_findings += usize::from(f.mark == "queued");
+                        out.fixing_findings += usize::from(f.mark == "fixing");
+                    }
+                }
+                for (reviewer, r) in s.reviews {
+                    out.latest_activity_at = out.latest_activity_at.max(r["reviewedAt"].as_u64());
+                    out.reviewed_records.push(ReviewedRecord {
+                        mode,
+                        reviewer,
+                        base: r["base"].as_str().unwrap_or_default().into(),
+                        tree: r["tree"].as_str().map(String::from),
+                        hash: r["hash"].as_str().unwrap_or_default().into(),
+                        config_hash: r["config"].as_str().unwrap_or_default().into(),
+                    });
+                }
             }
         }
         out.latest_activity_at = out.latest_activity_at.max(latest_usage);

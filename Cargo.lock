@@ -61,6 +61,7 @@ dependencies = [
  "chrono",
  "nix",
  "regex",
+ "rustix",
  "serde",
  "serde_json",
  "sha1",
