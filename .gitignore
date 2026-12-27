@@ -1,0 +1,20 @@
+# Rust
+/target/
+
+# Node (test/lint devDependencies)
+node_modules/
+
+# OS & editor files
+.DS_Store
+*.swp
+__pycache__/
+*.pyc
+
+# Local harness files copied to new worktrees by .worktreeinclude
+/.claude/
+/.agents/
+/.codex/
+CLAUDE.local.md
+.gemini/settings.local.json
+.gemini/settings.json
+.pi

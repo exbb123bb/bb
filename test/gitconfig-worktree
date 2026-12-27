@@ -1,0 +1,16 @@
+# Isolated git config for worktree tests (fast settings without disabling hooksPath).
+[init]
+	defaultBranch = main
+	templateDir =
+[core]
+	fsync = none
+	logAllRefUpdates = false
+[gc]
+	auto = 0
+[maintenance]
+	auto = false
+[commit]
+	gpgSign = false
+[user]
+	name = Tester
+	email = tester@example.com

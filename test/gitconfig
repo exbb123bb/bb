@@ -1,0 +1,17 @@
+# The global git config of the tests (git-fixture.js): nothing of the machine's own, and no work tests don't need.
+[init]
+	defaultBranch = main
+	templateDir =
+[core]
+	fsync = none
+	hooksPath = /dev/null
+	logAllRefUpdates = false
+[gc]
+	auto = 0
+[maintenance]
+	auto = false
+[commit]
+	gpgSign = false
+[user]
+	name = Tester
+	email = tester@example.com

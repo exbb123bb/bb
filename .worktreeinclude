@@ -1,0 +1,5 @@
+.claude/
+.agents/
+.codex/
+CLAUDE.local.md
+.gemini/settings.local.json
