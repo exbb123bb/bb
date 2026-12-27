@@ -924,10 +924,10 @@ def changes_commit_and_lines():
     expect("Lines staged")
     assert subprocess.check_output(["git", "show", ":example.js"]) == b"const x=2\n"
     # Tapping `s` repeatedly from the file list stages consecutive files without arrow keys.
-    send("\x1b")
     Path("../stage-1.txt").write_text("one\n")
     Path("../stage-2.txt").write_text("two\n")
-    send("r")
+    # Tab moves focus back to the file list without an ambiguous Escape prefix.
+    send("\tr")
     expect("stage-1.txt", "stage-2.txt")
     send("jj")
     send("s")
