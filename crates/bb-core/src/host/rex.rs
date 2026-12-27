@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 pub fn worktree_tab_title(repo_name: &str, branch: &str) -> String {
-    format!("⎇ {repo_name} - {branch}")
+    format!("⎇ {branch} - {repo_name}")
 }
 
 pub fn probe_whoami() -> Option<Value> {
@@ -174,16 +174,19 @@ pub fn window_matches_worktree(
     branch: Option<&str>,
     head: Option<&str>,
 ) -> bool {
-    let title_prefix = format!("⎇ {repo} - ");
-    let Some(suffix) = label.strip_prefix(&title_prefix) else {
-        return false;
+    let matches = |target: &str| {
+        label == worktree_tab_title(repo, target) || label == format!("⎇ {repo} - {target}")
     };
     match branch {
-        Some(branch) => suffix == branch,
+        Some(branch) => matches(branch),
         None => {
-            let detached_title =
-                head.map(|h| format!("detached {}", h.chars().take(7).collect::<String>()));
-            suffix == "(detached)" || detached_title.as_deref() == Some(suffix)
+            matches("(detached)")
+                || head.is_some_and(|h| {
+                    matches(&format!(
+                        "detached {}",
+                        h.chars().take(7).collect::<String>()
+                    ))
+                })
         }
     }
 }
@@ -366,7 +369,7 @@ mod tests {
     #[test]
     fn window_matches_worktree_checks_branch_prefix_and_detached_labels() {
         assert!(window_matches_worktree(
-            "⎇ myrepo - feat",
+            "⎇ feat - myrepo",
             "myrepo",
             Some("feat"),
             Some("abcdef1234567")
@@ -390,7 +393,7 @@ mod tests {
             Some("abcdef1234567")
         ));
         assert!(window_matches_worktree(
-            "⎇ myrepo - detached abcdef1",
+            "⎇ detached abcdef1 - myrepo",
             "myrepo",
             None,
             Some("abcdef1234567")

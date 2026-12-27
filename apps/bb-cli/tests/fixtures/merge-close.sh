@@ -23,7 +23,7 @@ if [ "$1" = "session" ] && [ "$2" = "ls" ]; then
   exit 0
 fi
 if [ "$1" = "window" ] && [ "$2" = "ls" ]; then
-  printf '{"windows":[{"window_id":"win-merge","label":"⎇ merge-app - %s","layers":[{"blocks":[{"block_id":"blk-merge","creator_name":"com.superlogical.terminal"}]}]}]}\n' "$FAKE_BRANCH"
+  printf '{"windows":[{"window_id":"win-merge","label":"⎇ %s - merge-app","layers":[{"blocks":[{"block_id":"blk-merge","creator_name":"com.superlogical.terminal"}]}]}]}\n' "$FAKE_BRANCH"
   exit 0
 fi
 if [ "$1" = "block" ] && [ "$2" = "call" ]; then
