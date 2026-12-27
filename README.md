@@ -39,7 +39,7 @@ cargo build --release --locked
 # binary is at target/release/bb
 ```
 
-Every push to `main` builds macOS and Linux archives and publishes them with checksums on a tagged [GitHub Release](https://github.com/exbb123bb/bb/releases). You can also download the archives from the Release workflow run’s **Artifacts** section.
+Every push to `main` builds archives for Apple Silicon Macs, ARM64 Linux, and x86-64 Linux. The workflow publishes them with checksums on a tagged [GitHub Release](https://github.com/exbb123bb/bb/releases). You can also download the archives from the Release workflow run’s **Artifacts** section.
 
 For these releases, the workflow adds its run number to the patch version in `Cargo.toml`. The resulting version appears in `bb --version`, the release tag, and the archive names. Reruns reuse the same version. Failed runs, tag pushes, and manual runs can leave gaps in the sequence. The workflow applies the version in the build checkout and tags the original commit on `main`.
 
