@@ -4,3 +4,14 @@
 #root {
   display: contents;
 }
+
+@source "../node_modules/streamdown/dist/*.js";
+
+@theme inline {
+  --color-border: var(--line);
+  --color-sidebar: var(--soft);
+  --color-background: var(--paper);
+  --color-muted-foreground: var(--dim);
+  --color-foreground: var(--ink);
+  --color-muted: var(--soft);
+}

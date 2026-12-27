@@ -62,7 +62,10 @@ const invoke = vi.fn((command: string, args: Record<string, unknown>) => {
               details: "Worker log",
               status: "completed",
             },
-            { role: "assistant", text: id === "side" ? "**Side** response" : "**First** response" },
+            {
+              role: "assistant",
+              text: id === "side" ? "**Side** response" : "**First** response\n\n```sh\nnpm test\n```",
+            },
           ],
         },
       };
@@ -97,15 +100,16 @@ afterEach(() => {
   clearMocks();
   localStorage.clear();
   vi.unstubAllGlobals();
+  Reflect.deleteProperty(navigator, "clipboard");
   invoke.mockClear();
 });
 
 test("inbox opens the corresponding conversation and sends with worktree defaults", async () => {
   render(<App />);
-  await screen.findByText("First", { selector: "strong" });
+  await screen.findByText("First", { selector: '[data-streamdown="strong"]' });
   fireEvent.click(screen.getByRole("button", { name: /Inbox/ }));
   fireEvent.click(await screen.findByText("Side answer"));
-  await screen.findByText("Side", { selector: "strong" });
+  await screen.findByText("Side", { selector: '[data-streamdown="strong"]' });
   const input = screen.getByRole("textbox");
   fireEvent.change(input, { target: { value: "continue" } });
   fireEvent.click(screen.getByRole("button", { name: /Send/ }));
@@ -148,23 +152,63 @@ test.each(["queue", "steer"])("can %s during a turn and remove pending messages"
 
 test("fork changes the active conversation without copying its draft", async () => {
   render(<App />);
-  await screen.findByText("First", { selector: "strong" });
+  await screen.findByText("First", { selector: '[data-streamdown="strong"]' });
   const input = screen.getByRole("textbox");
   fireEvent.change(input, { target: { value: "parent only" } });
   fireEvent.click(screen.getByRole("button", { name: "Fork conversation" }));
-  await screen.findByText("Side", { selector: "strong" });
+  await screen.findByText("Side", { selector: '[data-streamdown="strong"]' });
   expect(invoke).toHaveBeenCalledWith("fork_conversation", { path, conversation: "default" });
   expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
   fireEvent.change(screen.getByLabelText("Conversation"), { target: { value: "default" } });
-  await screen.findByText("First", { selector: "strong" });
+  await screen.findByText("First", { selector: '[data-streamdown="strong"]' });
   expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("parent only");
 });
 
 test("live updates change the composer and stop targets only the active conversation", async () => {
   render(<App />);
-  await screen.findByText("First", { selector: "strong" });
+  await screen.findByText("First", { selector: '[data-streamdown="strong"]' });
   running = true;
   await emit("chat-update", path);
   fireEvent.click(await screen.findByRole("button", { name: /^Stop/ }));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("stop", { path, conversation: "default" }));
+});
+
+test.each([false, true])("composer handles command-enter with shift=%s during a turn", async (shiftKey) => {
+  running = true;
+  render(<App />);
+  await screen.findByText("Later");
+  const input = screen.getByRole("textbox");
+  fireEvent.change(input, { target: { value: "continue" } });
+  fireEvent.keyDown(input, { key: "Enter", metaKey: true, shiftKey });
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith(
+      "send",
+      expect.objectContaining({ mode: shiftKey ? "steer" : "queue", prompt: "continue" }),
+    ),
+  );
+  expect(invoke.mock.calls.filter(([cmd]) => cmd === "send")).toHaveLength(1);
+});
+
+test("rejected steering restores the unsent draft", async () => {
+  running = true;
+  render(<App />);
+  await screen.findByText("Later");
+  const input = screen.getByRole("textbox");
+  fireEvent.change(input, { target: { value: "try again" } });
+  invoke.mockImplementationOnce(() => {
+    throw new Error("Turn ended");
+  });
+  fireEvent.keyDown(input, { key: "Enter", metaKey: true, shiftKey: true });
+  await screen.findByText(/Turn ended/);
+  await screen.findByDisplayValue("try again");
+});
+
+test("assistant-ui copies the full reply or just a code block", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Copy message" }));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("**First** response")));
+  fireEvent.click(screen.getByRole("button", { name: "Copy Code" }));
+  await waitFor(() => expect(writeText).toHaveBeenLastCalledWith("npm test\n"));
 });

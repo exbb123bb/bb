@@ -1,5 +1,8 @@
 import {
+  ActionBarPrimitive,
   AssistantRuntimeProvider,
+  QueueItemPrimitive,
+  type AppendMessage,
   ComposerPrimitive,
   MessageNotSentError,
   MessagePrimitive,
@@ -8,10 +11,10 @@ import {
   useExternalStoreRuntime,
   type ToolCallMessagePartProps,
 } from "@assistant-ui/react";
-import { MarkdownTextPrimitive } from "@assistant-ui/react-markdown";
+import { StreamdownTextPrimitive } from "@assistant-ui/react-streamdown";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { GitBranch, GitFork, Plus, X } from "lucide-react";
+import { ArrowDown, Check, Copy, GitBranch, GitFork, Plus, X } from "lucide-react";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { convertMessage, effortName, resolveModel, type Activity, type ModelCatalog, type Session } from "./chat-data";
 import "./chat.css";
@@ -122,27 +125,38 @@ function ToolPart({ args, toolName, isError }: ToolCallMessagePartProps) {
   );
 }
 
-function UserMessage() {
-  return (
-    <MessagePrimitive.Root className="chat-message chat-user">
-      <div className="chat-author">You</div>
-      <MessagePrimitive.Parts />
-    </MessagePrimitive.Root>
-  );
-}
-
 function MarkdownPart() {
-  return <MarkdownTextPrimitive className="chat-markdown" smooth={false} defer skipHtml />;
+  return (
+    <StreamdownTextPrimitive
+      className="chat-markdown"
+      smooth={false}
+      defer
+      remarkRehypeOptions={{ allowDangerousHtml: false }}
+      security={{ allowedProtocols: ["https", "http"], allowDataImages: false }}
+      controls={{ code: true, table: true }}
+    />
+  );
 }
 
 const assistantParts = { Text: MarkdownPart, tools: { Fallback: ToolPart } };
 
-function AssistantMessage() {
+function Message() {
+  const user = useAuiState((s) => s.message.role === "user");
   const toolsOnly = useAuiState(({ message }) => message.parts.every((part) => part.type === "tool-call"));
+  const copied = useAuiState((s) => s.message.isCopied);
   return (
-    <MessagePrimitive.Root className={toolsOnly ? "chat-message chat-tool-message" : "chat-message"}>
-      {!toolsOnly && <div className="chat-author">Codex</div>}
-      <MessagePrimitive.Parts components={assistantParts} />
+    <MessagePrimitive.Root className={`chat-message ${user ? "chat-user" : toolsOnly ? "chat-tool-message" : ""}`}>
+      {!toolsOnly && (
+        <div className="chat-author flex items-center justify-between h-6">
+          {user ? "You" : "Codex"}
+          <ActionBarPrimitive.Root autohide="not-last">
+            <ActionBarPrimitive.Copy aria-label="Copy message" title="Copy message">
+              {copied ? <Check /> : <Copy />}
+            </ActionBarPrimitive.Copy>
+          </ActionBarPrimitive.Root>
+        </div>
+      )}
+      <MessagePrimitive.Parts components={user ? undefined : assistantParts} />
     </MessagePrimitive.Root>
   );
 }
@@ -234,17 +248,7 @@ function useModelOptions({
   };
 }
 
-// Rust owns the queue. Use the composer's send state without assistant-ui's local queue gate.
-function SendButton({ label }: { label: string }) {
-  const canSend = useAuiState(({ composer }) => composer.canSend);
-  return (
-    <button type="submit" className="primary" title="Send (⌘Enter)" disabled={!canSend}>
-      {label}
-    </button>
-  );
-}
-
-type ThreadProps = Pick<ChatProps, "path" | "branch" | "hidden" | "onError"> & {
+type ThreadProps = Pick<ChatProps, "path" | "branch" | "onError"> & {
   conversation: string;
   session: Session | null;
   loading: boolean;
@@ -257,7 +261,6 @@ type ThreadProps = Pick<ChatProps, "path" | "branch" | "hidden" | "onError"> & {
 function ChatThread({
   path,
   branch,
-  hidden,
   onError,
   conversation,
   session,
@@ -283,33 +286,60 @@ function ChatThread({
     }
   }
 
+  async function send({ content, steer }: AppendMessage) {
+    const prompt = content.map((part) => (part.type === "text" ? part.text : "")).join("");
+    if (!prompt.trim()) throw new MessageNotSentError();
+    setSending(true);
+    try {
+      await invoke("send", {
+        path,
+        conversation,
+        prompt,
+        model: settings.model,
+        effort: settings.effort,
+        mode: running && (steer || mode === "steer") ? "steer" : "queue",
+      });
+    } catch (error) {
+      onError(String(error));
+      throw new MessageNotSentError(String(error));
+    } finally {
+      setSending(false);
+      refresh();
+    }
+  }
+
+  // Queue callbacks are synchronous. Preserve a rejected prompt even if typing has resumed.
+  function dispatch(message: AppendMessage) {
+    void send(message).catch(() => {
+      const composer = runtime.thread.composer;
+      const text = message.content.find((part) => part.type === "text")?.text;
+      composer.setText([text, composer.getState().text].filter(Boolean).join("\n"));
+    });
+  }
+
   const runtime = useExternalStoreRuntime({
     messages: session?.messages ?? noMessages,
     convertMessage,
     isLoading: loading,
     isRunning: running,
     isSendDisabled: settings.pending || loading || stopping,
-    onNew: async ({ content }) => {
-      const prompt = content.map((part) => (part.type === "text" ? part.text : "")).join("");
-      if (!prompt.trim()) throw new MessageNotSentError();
-      setSending(true);
-      try {
-        await invoke("send", {
-          path,
-          conversation,
-          prompt,
-          model: settings.model,
-          effort: settings.effort,
-          mode: running ? mode : "queue",
-        });
-      } catch (error) {
-        onError(String(error));
-        throw new MessageNotSentError(String(error));
-      } finally {
-        setSending(false);
-        refresh();
-      }
-    },
+    onNew: send,
+    queue:
+      running || session?.queued.length
+        ? {
+            items: (session?.queued ?? []).map(({ id, text }) => ({
+              id,
+              prompt: text,
+              parts: [{ type: "text", text }],
+            })),
+            steerItems: [],
+            enqueue: dispatch,
+            steer: dispatch,
+            remove: (id) => void command("remove_queued", { id }),
+            move: () => onError("Codex keeps pending messages in send order."),
+            edit: () => onError("Remove the pending message and send a replacement."),
+          }
+        : undefined,
     onCancel: async () => {
       setStopPending(true);
       try {
@@ -326,39 +356,20 @@ function ChatThread({
     return composer.subscribe(() => drafts.set(conversation, composer.getState().text));
   }, [runtime, drafts, conversation]);
 
-  useEffect(() => {
-    if (hidden) return;
-    function shortcut(event: KeyboardEvent) {
-      if (
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.shiftKey ||
-        event.key !== "Enter" ||
-        !(event.metaKey || event.ctrlKey) ||
-        document.querySelector("dialog[open]")
-      )
-        return;
-      event.preventDefault();
-      runtime.thread.composer.send();
-    }
-    document.addEventListener("keydown", shortcut);
-    return () => document.removeEventListener("keydown", shortcut);
-  }, [hidden, runtime]);
-
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <ThreadPrimitive.Root className="chat-thread">
+      <ThreadPrimitive.Root className="flex min-h-0 min-w-0 flex-1 flex-col">
         <ThreadPrimitive.Viewport className="chat-viewport">
-          <div className="chat-history">
+          <div className="mx-auto flex min-h-full max-w-[760px] flex-col">
             {showWelcome && (
-              <div className="empty">
+              <div className="empty flex-1">
                 <GitBranch aria-hidden />
                 <h1>{branch}</h1>
                 <p>Start a conversation here. Codex can read and edit files in this worktree.</p>
               </div>
             )}
             {loading && <p role="status">Loading conversation…</p>}
-            <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
+            <ThreadPrimitive.Messages components={{ Message }} />
             {session?.error && (
               <p className="chat-error" role="status">
                 {session.error}
@@ -371,42 +382,39 @@ function ChatThread({
             )}
           </div>
         </ThreadPrimitive.Viewport>
-        <ComposerPrimitive.Root
-          className="chat-composer"
-          onSubmit={(event) => {
-            event.preventDefault();
-            runtime.thread.composer.send();
-          }}
-        >
-          {!!session?.queued?.length && (
-            <ul className="chat-queue" aria-label="Queued messages">
-              {session.queued.map(({ id, text }) => (
-                <li key={id}>
-                  <span title={text}>{text}</span>
-                  <button
-                    type="button"
-                    aria-label="Remove queued message"
-                    onClick={() => void command("remove_queued", { id })}
-                  >
+        <ComposerPrimitive.Root className="chat-composer">
+          <ThreadPrimitive.ScrollToBottom
+            className="chat-latest absolute bottom-full left-1/2 -translate-x-1/2 shadow-sm disabled:hidden!"
+            title="Jump to latest"
+            aria-label="Jump to latest"
+          >
+            <ArrowDown />
+          </ThreadPrimitive.ScrollToBottom>
+          <ul className="m-0 mb-2 max-h-40 list-none overflow-auto p-0 empty:hidden" aria-label="Queued messages">
+            <ComposerPrimitive.Queue>
+              {() => (
+                <li className="flex items-center justify-between border-b border-border text-muted-foreground">
+                  <QueueItemPrimitive.Text className="cut" />
+                  <QueueItemPrimitive.Remove aria-label="Remove queued message">
                     <X aria-hidden />
-                  </button>
+                  </QueueItemPrimitive.Remove>
                 </li>
-              ))}
-            </ul>
-          )}
+              )}
+            </ComposerPrimitive.Queue>
+          </ul>
           <ComposerPrimitive.Input
             aria-label="Message Codex"
             placeholder="Ask Codex to work on this branch…"
             minRows={3}
             maxRows={10}
-            submitMode="none"
+            submitMode="ctrlEnter"
             addAttachmentOnPaste={false}
             cancelOnEscape={false}
           />
           <footer>
             {settings.controls}
-            <span className="chat-permission">Workspace write</span>
-            <div className="chat-actions">
+            <span className="text-muted-foreground text-sm">Workspace write</span>
+            <div className="ml-auto flex flex-wrap items-center gap-2">
               {running && (
                 <>
                   <ComposerPrimitive.Cancel type="button" disabled={stopping} title="Stop Codex">
@@ -422,7 +430,12 @@ function ChatThread({
                   </select>
                 </>
               )}
-              <SendButton label={running ? (mode === "steer" ? "Steer ↑" : "Queue ↑") : "Send ↑"} />
+              <ComposerPrimitive.Send
+                className="primary"
+                title={running ? "Send (⌘Enter) · Steer (⇧⌘Enter)" : "Send (⌘Enter)"}
+              >
+                {running ? (mode === "steer" ? "Steer ↑" : "Queue ↑") : "Send ↑"}
+              </ComposerPrimitive.Send>
             </div>
           </footer>
         </ComposerPrimitive.Root>
@@ -495,7 +508,7 @@ export default function Chat({
   }
 
   return (
-    <div className="chat-panel" hidden={hidden}>
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col" hidden={hidden}>
       <div className="chat-conversations">
         <select
           aria-label="Conversation"
@@ -539,7 +552,7 @@ export default function Chat({
       </div>
       <ChatThread
         key={conversation}
-        {...{ path, branch, hidden, onError, conversation, loading, session, settings, refresh }}
+        {...{ path, branch, onError, conversation, loading, session, settings, refresh }}
         drafts={drafts.current}
         setSending={setSending}
       />

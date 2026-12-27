@@ -10,7 +10,7 @@
   },
   "dependencies": {
     "@assistant-ui/react": "^0.16.0",
-    "@assistant-ui/react-markdown": "^0.14.31",
+    "@assistant-ui/react-streamdown": "^0.3.28",
     "@radix-ui/react-slot": "^1.5.6",
     "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/api": "^2.13.0",
