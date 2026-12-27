@@ -92,7 +92,7 @@ impl Db {
                         job.phase.clone(),
                     )));
                 }
-                for row in s.usage {
+                for row in s.usage.into_iter().filter(|r| r["batch"] == s.latest_batch) {
                     let time = row["batchStartedAt"].as_u64();
                     if time >= latest_usage {
                         latest_usage = time;
@@ -100,12 +100,13 @@ impl Db {
                     }
                 }
                 for item in s.items {
+                    let fixing = s.claim.as_ref().is_some_and(|c| c.matches(&item));
                     let f = item.finding;
                     if matches!(f.mark.as_str(), "clear" | "queued" | "fixing") {
                         out.open_findings += 1;
                         out.critical_findings += usize::from(f.severity == "critical");
-                        out.queued_findings += usize::from(f.mark == "queued");
-                        out.fixing_findings += usize::from(f.mark == "fixing");
+                        out.queued_findings += usize::from(!fixing && f.mark == "queued");
+                        out.fixing_findings += usize::from(fixing || f.mark == "fixing");
                     }
                 }
                 for (reviewer, r) in s.reviews {

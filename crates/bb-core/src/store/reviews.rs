@@ -46,8 +46,9 @@ impl Store {
             }
             let mut metadata = review.clone();
             metadata["reviewedAt"] = now().into();
-            s.reviews.insert(reviewer.into(), metadata);
-            s.jobs.remove(reviewer);
+            let batch = s.jobs[reviewer].run.clone();
+            s.finish_job(reviewer, "completed", None)?["result"] = metadata;
+            s.latest.insert(reviewer.into(), batch);
             Ok(())
         })
     }
@@ -91,7 +92,12 @@ impl Store {
                     HashMap::new()
                 },
                 findings: records::load(s, ui),
-                usage: s.usage(true),
+                usage: s
+                    .usage
+                    .iter()
+                    .filter(|r| r["batch"] == s.latest_batch)
+                    .cloned()
+                    .collect(),
             })
         })
     }

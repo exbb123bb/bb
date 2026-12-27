@@ -271,8 +271,14 @@ fn launch(tasks: &mut JoinSet<Vec<(String, String)>>, batch: Arc<Batch>, jobs: V
 
 pub async fn run(ctx: &Context, reviewers: Vec<Reviewer>, force: bool) -> Result<Vec<String>> {
     let started_at = now();
-    let id = Uuid::new_v4().to_string();
-    let jobs = reserve(ctx, reviewers, force, &id)?;
+    let id = format!(
+        "{}-{}",
+        chrono::DateTime::from_timestamp_millis(started_at as i64)
+            .unwrap()
+            .format("%Y%m%d-%H%M%S"),
+        Uuid::new_v4().simple()
+    );
+    let jobs = reserve(ctx, reviewers, force, &id, started_at)?;
     if jobs.is_empty() {
         return Ok(Vec::new());
     }

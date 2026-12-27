@@ -326,17 +326,26 @@ A populated checkout might contain the following files. Settings and cached conf
     ├── branch/
     │   └── main/
     │       ├── review.json
-    │       └── bugs/
-    │           └── a1b2c3d4.md
+    │       ├── claim.json          # only during a fix
+    │       └── runs/
+    │           └── <run-id>/
+    │               ├── run.json
+    │               ├── usage.json
+    │               └── bugs/
+    │                   └── a1b2c3d4.md
     ├── uncommitted/
     └── last-commit/
 ```
 
-Each mode keeps separate branch directories. Branch names encode slashes as `%2F`, uppercase letters and other special bytes as percent escapes. Long names get a digest suffix. Switching back restores that branch’s findings. Each `review.json` tracks reviewer results, current jobs, claims, failures, usage and document revisions. The dashboard reads each checkout directly. bb excludes `.bb/` from worktree includes.
+Each mode keeps separate branch directories. Branch names encode slashes as `%2F`, uppercase letters and other special bytes as percent escapes. Long names get a digest suffix. Switching back restores that branch’s findings. Each `review.json` stores checkout identity, active jobs, current failures, the most recent run ID (`latest_batch`) and the last successful run ID per reviewer (`latest`). The dashboard reads each checkout directly. bb excludes `.bb/` from worktree includes.
 
 Edit a finding directly in Markdown or use `bb findings update`. The JSON frontmatter holds the file, line, severity, kind and mark. The body holds the title, reviewer sections, optional suggestion and notes. Keep the final `## Notes` heading, and leave the filename and reviewer directory intact. Use `bb findings delete` to remove documents. Direct edits change the finding revision and invalidate older fix selections. Avoid saving an editor buffer while bb is updating the same review.
 
-Writers lock the checkout state and atomically exchange complete review directories when findings change. This requires a filesystem that supports directory exchange. Cancelled or failed reviews keep the last successful findings. Finished jobs leave no event history. Usage accumulates per attempt and status selects only the latest batch.
+Each invocation that starts work creates one run folder named with a UTC timestamp and a UUID. Reviewers share the folder. `run.json` records the comparison, reviewer outcomes and document revisions. `usage.json` includes attempts and shared warm-ups. Status shows usage for the latest run. `bb review usage` reads across runs.
+
+A successful rerun advances only the reviewers that completed. Failed or cancelled reviewers keep their previous findings. Edits and marks update the current Markdown file. Once a newer result replaces it, the old file stays in its run folder with its last mark and notes. Explicit deletion removes the selected current file. History lasts until you remove the worktree.
+
+Writers lock the checkout and publish changed files atomically, updating the comparison pointer last. bb replays interrupted multi-file writes from a temporary `.pending.json`. On the first write to an older flat comparison, bb moves its remaining findings to `runs/imported/` and groups usage by original batch ID. Earlier overwritten findings cannot be recovered.
 
 **Upgrading from SQLite** — Finish active work with the old binary first. bb starts fresh and leaves the old database and backups untouched. It ignores `BB_DB`. Reapply saved profiles with `bb config set` in each repository. Provider credentials and reviewer definitions continue to use their existing locations.
 

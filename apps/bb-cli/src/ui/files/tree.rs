@@ -444,6 +444,9 @@ mod tests {
         test_git(repo, &["init", "-q"])?;
         fs::write(root.join(".gitignore"), "private/\n")?;
         fs::create_dir_all(root.join("private/deep"))?;
+        fs::create_dir(root.join(".bb"))?;
+        fs::write(root.join(".bb/.gitignore"), "*\n")?;
+        fs::write(root.join(".bb/worktree-id"), "local")?;
         fs::write(root.join("private/deep/secret"), "")?;
         fs::create_dir(root.join("tracked"))?;
         fs::write(root.join("tracked/file"), "")?;

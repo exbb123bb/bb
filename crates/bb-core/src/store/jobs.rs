@@ -1,10 +1,12 @@
 use super::{Store, records::result};
 use crate::{domain::now, jobs::JobLease};
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use serde_json::Value;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Job {
+    #[serde(default)]
+    pub run: String,
     pub lease: JobLease,
     pub phase: String,
 }
@@ -17,6 +19,7 @@ impl Store {
         force: bool,
         batch: &str,
         lease_ttl_ms: u64,
+        info: super::RunInfo,
     ) -> Result<Vec<(usize, JobLease, Value)>> {
         self.write(|s| {
             let mut out = Vec::new();
@@ -37,6 +40,7 @@ impl Store {
                 s.jobs.insert(
                     name.clone(),
                     Job {
+                        run: batch.into(),
                         lease: lease.clone(),
                         phase: "Queued".into(),
                     },
@@ -45,17 +49,17 @@ impl Store {
                 out.push((idx, lease, result(s, name)));
             }
             if !out.is_empty() {
+                s.begin_run(batch, info, &self.target, hash)?;
                 s.latest_batch = batch.into();
             }
             Ok(out)
         })
     }
-    pub fn check_review_lease(&self, lease: &JobLease) -> Result<bool> {
-        self.any_review_active(&[lease])
-    }
     pub fn any_review_active(&self, leases: &[&JobLease]) -> Result<bool> {
         self.read_state(super::Comparison::manifest, |s| {
-            Ok(s.jobs.values().any(|j| leases.contains(&&j.lease)))
+            Ok(s.jobs
+                .values()
+                .any(|j| j.lease.lease_expires_at >= now() && leases.contains(&&j.lease)))
         })
     }
     pub fn review_phase(&self, leases: &[&JobLease], phase: &str) -> Result<bool> {
@@ -72,7 +76,7 @@ impl Store {
         self.write(|s| {
             if let Some((name, _)) = s.jobs.iter().find(|(_, j)| &j.lease == lease) {
                 let name = name.clone();
-                s.jobs.remove(&name);
+                s.finish_job(&name, "failed", Some(message))?;
                 s.failures.insert(name, message.chars().take(500).collect());
             }
             Ok(())
@@ -80,28 +84,41 @@ impl Store {
     }
     pub fn finalize_review_jobs(&self, leases: &[JobLease]) -> Result<()> {
         self.write(|s| {
-            s.jobs.retain(|_, j| !leases.contains(&j.lease));
+            let names: Vec<_> = s
+                .jobs
+                .iter()
+                .filter(|(_, job)| leases.contains(&job.lease))
+                .map(|(name, _)| name.clone())
+                .collect();
+            for name in names {
+                s.finish_job(&name, "failed", Some("Review stopped before completion"))?;
+            }
             Ok(())
         })
     }
     pub fn cancel_reviewers(&self, reviewers: &[String], all: bool) -> Result<Vec<String>> {
         self.write(|s| {
-            let mut cancelled = Vec::new();
-            s.jobs.retain(|name, _| {
-                let cancel = all || reviewers.contains(name);
-                if cancel {
-                    cancelled.push(name.clone());
-                }
-                !cancel
-            });
+            let cancelled: Vec<_> = s
+                .jobs
+                .keys()
+                .filter(|name| all || reviewers.contains(name))
+                .cloned()
+                .collect();
+            for name in &cancelled {
+                s.finish_job(name, "cancelled", None)?;
+            }
             Ok(cancelled)
         })
     }
     pub fn cancel_job(&self, job: &str) -> Result<()> {
         self.write(|s| {
-            let count = s.jobs.len();
-            s.jobs.retain(|_, j| j.lease.job_id.as_str() != job);
-            ensure!(count > s.jobs.len(), "Job changed");
+            let name = s
+                .jobs
+                .iter()
+                .find(|(_, j)| j.lease.job_id.as_str() == job)
+                .map(|(name, _)| name.clone())
+                .ok_or_else(|| anyhow::anyhow!("Job changed"))?;
+            s.finish_job(&name, "cancelled", None)?;
             Ok(())
         })
     }

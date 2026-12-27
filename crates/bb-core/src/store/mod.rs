@@ -3,14 +3,16 @@ mod jobs;
 pub mod launches;
 mod records;
 mod reviews;
+mod runs;
 mod summary;
 mod usage;
 
-use crate::domain::{Target, now};
+use crate::domain::Target;
 use anyhow::{Context, Result, ensure};
 pub use records::Finding;
 pub(crate) use records::findings;
 pub use reviews::ComparisonRecords;
+pub use runs::RunInfo;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -45,14 +47,28 @@ struct Settings {
 pub(crate) struct Comparison {
     branch: String,
     mode: String,
-    reviews: BTreeMap<String, Value>,
-    failures: BTreeMap<String, String>,
-    jobs: BTreeMap<String, jobs::Job>,
-    claim: Option<claims::Claim>,
+    #[serde(default)]
+    latest: BTreeMap<String, String>,
     latest_batch: String,
-    usage: Vec<Value>,
     worktree_id: String,
+    pub(crate) failures: BTreeMap<String, String>,
+    jobs: BTreeMap<String, jobs::Job>,
+    #[serde(default, skip_serializing)]
+    claim: Option<claims::Claim>,
+    #[serde(default, skip_serializing)]
+    reviews: BTreeMap<String, Value>,
+    #[serde(skip)]
+    runs: BTreeMap<String, runs::Run>,
+    #[serde(default, skip_serializing)]
     documents: Vec<records::Document>,
+    #[serde(default, skip_serializing)]
+    usage: Vec<Value>,
+    #[serde(skip)]
+    dir: PathBuf,
+    #[serde(skip)]
+    legacy: bool,
+    #[serde(skip)]
+    legacy_batch: String,
     #[serde(skip)]
     items: Vec<records::Item>,
 }
@@ -249,55 +265,6 @@ impl Db {
     }
 }
 
-impl Comparison {
-    fn manifest(dir: &Path) -> Result<Self> {
-        let mut state: Self = read_file(&dir.join("review.json"))?
-            .map(|b| serde_json::from_slice(&b))
-            .transpose()?
-            .unwrap_or_default();
-        let time = now();
-        state.jobs.retain(|_, j| j.lease.lease_expires_at >= time);
-        if state.claim.as_ref().is_some_and(|c| c.until <= time) {
-            state.claim = None;
-        }
-        Ok(state)
-    }
-    fn load(dir: &Path) -> Result<Self> {
-        let mut state = Self::manifest(dir)?;
-        for doc in &mut state.documents {
-            state.items.push(doc.read(dir)?);
-        }
-        Ok(state)
-    }
-    fn save(&mut self, dir: &Path) -> Result<()> {
-        use rustix::fs::{CWD, RenameFlags, renameat_with};
-        let documents = self
-            .items
-            .iter()
-            .map(records::Item::document)
-            .collect::<Result<Vec<_>>>()?;
-        let old = std::mem::replace(&mut self.documents, documents);
-        let manifest = serde_json::to_vec_pretty(self)?;
-        if old == self.documents {
-            return publish(&dir.join("review.json"), &manifest);
-        }
-        // Swap the complete snapshot so even a multi-finding update has a single commit point.
-        let staged = tempfile::Builder::new()
-            .prefix(".pending-")
-            .tempdir_in(dir.parent().unwrap())?;
-        for (doc, item) in self.documents.iter().zip(&self.items) {
-            let path = staged.path().join(&doc.path);
-            fs::create_dir_all(path.parent().unwrap())?;
-            fs::write(path, item.markdown()?)?;
-        }
-        fs::write(staged.path().join("review.json"), manifest)?;
-        records::verify_snapshot(dir, &old)?;
-        renameat_with(CWD, staged.path(), CWD, dir, RenameFlags::EXCHANGE)
-            .context("Cannot atomically exchange review directories")?;
-        Ok(())
-    }
-}
-
 // Encode branch names as a single portable component, including on case-insensitive filesystems.
 fn branch_folder(name: &str) -> String {
     let mut folder = String::new();
@@ -363,11 +330,7 @@ impl Store {
         state.worktree_id = id;
         state.branch = self.target.branch.clone();
         state.mode = mode.into();
-        let result = f(&mut state)?;
-        if write {
-            state.save(&dir)?;
-        }
-        Ok(result)
+        f(&mut state)
     }
     fn read_state<T>(
         &self,
@@ -380,6 +343,13 @@ impl Store {
         self.read_state(Comparison::load, f)
     }
     pub(crate) fn write<T>(&self, f: impl FnOnce(&mut Comparison) -> Result<T>) -> Result<T> {
-        self.with_state(true, Comparison::load, f)
+        self.with_state(true, Comparison::load, |s| {
+            let result = f(s)?;
+            s.save(&s.dir.clone())?;
+            Ok(result)
+        })
     }
 }
+
+#[cfg(test)]
+mod tests;

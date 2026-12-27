@@ -73,6 +73,17 @@ impl Review {
         self.bb(&["findings", "update", key, "--mark", mark]);
     }
 
+    fn run_dir(&self, name: &str) -> std::path::PathBuf {
+        self.manifest()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("runs")
+            .join(field(&self.state()["latest"], name))
+    }
+    fn claim_path(&self) -> std::path::PathBuf {
+        self.manifest().unwrap().with_file_name("claim.json")
+    }
     fn manifest(&self) -> Option<std::path::PathBuf> {
         fs::read_dir(self.repo.path.join(".bb/reviews"))
             .ok()?
@@ -1126,7 +1137,10 @@ fn worktree_state_is_ignored_and_recreating_the_checkout_discards_findings() {
     assert_eq!(review["findings"].as_array().unwrap().len(), 1);
     let dir = Path::new(path).join(".bb/reviews/last-commit/topic");
     let state: Value = serde_json::from_slice(&fs::read(dir.join("review.json")).unwrap()).unwrap();
-    let doc = dir.join(state["documents"][0]["path"].as_str().unwrap());
+    let doc = dir
+        .join("runs")
+        .join(field(&state["latest"], "one"))
+        .join(format!("{}.md", key(&review, "one")));
     assert_eq!(doc.extension().unwrap(), "md");
     assert!(fs::read_to_string(doc).unwrap().contains("\n## cause\n"));
     assert!(
@@ -1162,12 +1176,8 @@ fn refuses_symlinked_state_and_detects_modified_documents() {
     f.fail(&["review", "run", "one"], "Expected a .bb directory");
     assert!(!f.repo.home.join("worktree-id").exists());
     fs::remove_file(root).unwrap();
-    f.seed(&["one"]);
-    let manifest = f.manifest().unwrap();
-    let doc = manifest
-        .parent()
-        .unwrap()
-        .join(f.state()["documents"][0]["path"].as_str().unwrap());
+    let saved = f.seed(&["one"]);
+    let doc = f.run_dir("one").join(format!("{}.md", key(&saved, "one")));
     fs::write(&doc, "changed").unwrap();
     f.fail(&["findings", "list"], "Invalid finding");
     assert_eq!(fs::read_to_string(doc).unwrap(), "changed");
@@ -1206,12 +1216,7 @@ fn editable_markdown_is_the_source_for_prose_and_invalidates_old_claims() {
     let saved = f.seed(&["one"]);
     let key = key(&saved, "one");
     let original = &saved["findings"][0];
-    let path = f
-        .manifest()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join(format!("{key}.md"));
+    let path = f.run_dir("one").join(format!("{key}.md"));
     let text = fs::read_to_string(&path).unwrap();
     assert!(!text.contains("\"title\""));
     let edited = text
@@ -1263,4 +1268,42 @@ fn switching_branches_separates_readable_review_directories() {
     );
     f.repo.git(["switch", "main"]);
     assert_eq!(f.findings(), original["findings"]);
+}
+
+#[test]
+fn partial_rerun_retains_fixed_history_and_other_reviewers() {
+    let f = Review::new();
+    let result = f.seed(&["one", "two"]);
+    let first = f.run_dir("one");
+    assert_eq!(first, f.run_dir("two"));
+    let state = f.state();
+    for field in ["reviews", "documents", "usage", "claim"] {
+        assert!(state.get(field).is_none());
+    }
+    assert!(first.join("usage.json").is_file());
+    f.seed(&["one"]);
+    assert_eq!(fs::read_dir(first.parent().unwrap()).unwrap().count(), 1);
+    let one = key(&result, "one");
+    let two = key(&result, "two");
+    f.bb(&[
+        "findings", "update", one, "--note", "history", "--mark", "fixed",
+    ]);
+    let old = first.join(format!("{one}.md"));
+    let fixed = fs::read_to_string(&old).unwrap();
+    assert!(fixed.contains("history") && fixed.contains("\"fixed\""));
+    f.bb(&["review", "run", "one", "--force"]);
+    assert_ne!(first, f.run_dir("one"));
+    assert_eq!(first, f.run_dir("two"));
+    assert_eq!(fs::read_to_string(&old).unwrap(), fixed);
+    fs::write(&old, "historical document").unwrap();
+    f.bb(&["findings", "update", one, two, "--mark", "queued"]);
+    assert_eq!(f.findings().as_array().unwrap().len(), 2);
+    assert!(
+        f.findings()
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["mark"] == "queued")
+    );
+    assert_eq!(fs::read_to_string(old).unwrap(), "historical document");
 }

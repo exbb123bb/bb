@@ -18,7 +18,6 @@ clap = { version = "4", default-features = false, features = ["std", "derive", "
 crossterm = { version = "0.29", features = ["osc52"] }
 nix = { version = "0.32", features = ["signal", "process", "dir"] }
 regex = "1"
-rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha1 = "0.11"

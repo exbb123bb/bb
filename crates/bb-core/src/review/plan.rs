@@ -26,7 +26,7 @@ impl Job {
 
     pub(super) fn check(&self, ctx: &Context) -> Result<()> {
         ensure!(
-            ctx.store.check_review_lease(&self.lease)?,
+            ctx.store.any_review_active(&[&self.lease])?,
             "Cancelled or timed out"
         );
         Ok(())
@@ -97,6 +97,7 @@ pub(super) fn reserve(
     reviewers: Vec<Reviewer>,
     force: bool,
     batch: &str,
+    started_at: u64,
 ) -> Result<Vec<Job>> {
     let diff_paths = git::paths(&ctx.diff, &[]);
     let adr_cache = adr::AdrCache::load(&ctx.target.repo);
@@ -109,9 +110,17 @@ pub(super) fn reserve(
             )
         })
         .collect();
-    let reserved = ctx
-        .store
-        .reserve_reviews(&candidates, &ctx.hash, force, batch, TIMEOUT)?;
+    let reserved = ctx.store.reserve_reviews(
+        &candidates,
+        &ctx.hash,
+        force,
+        batch,
+        TIMEOUT,
+        crate::store::RunInfo {
+            started_at,
+            agent: ctx.agent.clone(),
+        },
+    )?;
     Ok(reserved
         .into_iter()
         .map(|(index, lease, previous)| {

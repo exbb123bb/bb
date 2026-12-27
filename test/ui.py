@@ -517,7 +517,7 @@ def review_notes_fix_settings():
     update("--note", "external")
     result = subprocess.run(argv[argv.index("--") + 1:], capture_output=True, timeout=5)
     assert result.returncode and b"Queue changed" in result.stderr, result
-    assert not state()["claim"]
+    assert not list(Path.cwd().parent.glob(".bb/reviews/*/*/claim.json"))
 
 
 def worktrees_tab():

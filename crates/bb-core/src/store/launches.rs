@@ -89,10 +89,9 @@ mod tests {
     #[test]
     fn ticket_on_blocks_duplicate_unexpired_starting_ticket() -> Result<()> {
         let db = Db::temporary()?;
-        let conn = db;
         let t0 = 1_000_000;
-        let _tok = ticket_on(&conn, "scope-a", "review", t0)?;
-        let err = ticket_on(&conn, "scope-a", "review", t0 + 1_000)
+        let _tok = ticket_on(&db, "scope-a", "review", t0)?;
+        let err = ticket_on(&db, "scope-a", "review", t0 + 1_000)
             .expect_err("duplicate unexpired Starting ticket should fail");
         assert_eq!(
             err.to_string(),
@@ -104,10 +103,9 @@ mod tests {
     #[test]
     fn ticket_on_allows_takeover_when_starting_expired() -> Result<()> {
         let db = Db::temporary()?;
-        let conn = db;
         let t0 = 1_000_000;
-        let first = ticket_on(&conn, "scope-a", "review", t0)?;
-        let second = ticket_on(&conn, "scope-a", "review", t0 + TICKET_LIFETIME)?;
+        let first = ticket_on(&db, "scope-a", "review", t0)?;
+        let second = ticket_on(&db, "scope-a", "review", t0 + TICKET_LIFETIME)?;
         assert_ne!(first, second);
         Ok(())
     }
@@ -115,11 +113,10 @@ mod tests {
     #[test]
     fn ticket_on_allows_takeover_when_message_is_not_starting() -> Result<()> {
         let db = Db::temporary()?;
-        let conn = db;
         let t0 = now();
-        let first = ticket_on(&conn, "scope-a", "review", t0)?;
-        started(&conn, &first, "scope-a", "review")?;
-        let second = ticket_on(&conn, "scope-a", "review", t0 + 100)?;
+        let first = ticket_on(&db, "scope-a", "review", t0)?;
+        started(&db, &first, "scope-a", "review")?;
+        let second = ticket_on(&db, "scope-a", "review", t0 + 100)?;
         assert_ne!(first, second);
         Ok(())
     }
@@ -127,11 +124,10 @@ mod tests {
     #[test]
     fn ticket_on_isolates_by_scope_and_kind() -> Result<()> {
         let db = Db::temporary()?;
-        let conn = db;
         let t0 = 1_000_000;
-        let a = ticket_on(&conn, "scope-a", "review", t0)?;
-        let b = ticket_on(&conn, "scope-a", "fix", t0)?;
-        let c = ticket_on(&conn, "scope-b", "review", t0)?;
+        let a = ticket_on(&db, "scope-a", "review", t0)?;
+        let b = ticket_on(&db, "scope-a", "fix", t0)?;
+        let c = ticket_on(&db, "scope-b", "review", t0)?;
         assert_ne!(a, b);
         assert_ne!(a, c);
         Ok(())
@@ -140,39 +136,38 @@ mod tests {
     #[test]
     fn started_transitions_to_running_and_rejects_invalid_cases() -> Result<()> {
         let db = Db::temporary()?;
-        let conn = db;
         let t0 = now();
-        let tok = ticket_on(&conn, "scope-a", "review", t0)?;
+        let tok = ticket_on(&db, "scope-a", "review", t0)?;
 
         for (t, s, k) in [
             ("wrong-token", "scope-a", "review"),
             (tok.as_str(), "scope-b", "review"),
             (tok.as_str(), "scope-a", "fix"),
         ] {
-            let err = started(&conn, t, s, k).expect_err("invalid started should fail");
+            let err = started(&db, t, s, k).expect_err("invalid started should fail");
             assert_eq!(
                 err.to_string(),
                 "Invalid or expired launch. Refresh and retry."
             );
         }
 
-        started(&conn, &tok, "scope-a", "review")?;
+        started(&db, &tok, "scope-a", "review")?;
         assert_eq!(
-            messages(&conn, "scope-a", t0)?
+            messages(&db, "scope-a", t0)?
                 .get("review")
                 .map(String::as_str),
             Some("Running")
         );
 
         let replay =
-            started(&conn, &tok, "scope-a", "review").expect_err("double-start replay should fail");
+            started(&db, &tok, "scope-a", "review").expect_err("double-start replay should fail");
         assert_eq!(
             replay.to_string(),
             "Invalid or expired launch. Refresh and retry."
         );
 
-        let expired_tok = ticket_on(&conn, "scope-c", "review", 1)?;
-        let expired = started(&conn, &expired_tok, "scope-c", "review")
+        let expired_tok = ticket_on(&db, "scope-c", "review", 1)?;
+        let expired = started(&db, &expired_tok, "scope-c", "review")
             .expect_err("expired ticket should fail");
         assert_eq!(
             expired.to_string(),
@@ -184,12 +179,11 @@ mod tests {
     #[test]
     fn finish_on_truncates_over_500_char_utf8_message_safely() -> Result<()> {
         let db = Db::temporary()?;
-        let conn = db;
         let t0 = 1_000_000;
-        let tok = ticket_on(&conn, "scope-a", "review", t0)?;
+        let tok = ticket_on(&db, "scope-a", "review", t0)?;
         let long_msg = "é".repeat(520);
-        finish_on(&conn, &tok, &long_msg, t0)?;
-        let msgs = messages(&conn, "scope-a", t0)?;
+        finish_on(&db, &tok, &long_msg, t0)?;
+        let msgs = messages(&db, "scope-a", t0)?;
         let stored = msgs.get("review").expect("message should exist");
         assert_eq!(stored.chars().count(), 500);
         assert_eq!(stored, &"é".repeat(500));
@@ -199,20 +193,18 @@ mod tests {
     #[test]
     fn finish_on_ignores_unknown_token() -> Result<()> {
         let db = Db::temporary()?;
-        let conn = db;
-        finish_on(&conn, "no-such-token", "done", 1_000_000)?;
-        assert!(messages(&conn, "scope-a", 1_000_000)?.is_empty());
+        finish_on(&db, "no-such-token", "done", 1_000_000)?;
+        assert!(messages(&db, "scope-a", 1_000_000)?.is_empty());
         Ok(())
     }
 
     #[test]
     fn messages_returns_only_unexpired_rows_for_matching_scope() -> Result<()> {
         let db = Db::temporary()?;
-        let conn = db;
-        let _active = ticket_on(&conn, "scope-a", "review", 100_000)?;
-        let _expired = ticket_on(&conn, "scope-a", "fix", 10_000)?;
-        let _other = ticket_on(&conn, "scope-b", "review", 100_000)?;
-        let msgs = messages(&conn, "scope-a", 100_000)?;
+        let _active = ticket_on(&db, "scope-a", "review", 100_000)?;
+        let _expired = ticket_on(&db, "scope-a", "fix", 10_000)?;
+        let _other = ticket_on(&db, "scope-b", "review", 100_000)?;
+        let msgs = messages(&db, "scope-a", 100_000)?;
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs.get("review").map(String::as_str), Some("Starting"));
         Ok(())

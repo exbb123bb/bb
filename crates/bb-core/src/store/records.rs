@@ -108,6 +108,7 @@ impl Item {
             version: self.version,
             decision: self.decision,
             serial: self.serial,
+            observed: None,
             digest: digest(self.markdown()?.as_bytes()),
         })
     }
@@ -139,19 +140,21 @@ fn unescape(text: &str) -> String {
         .join("\n")
 }
 
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub(super) struct Document {
     pub path: String,
     version: i64,
     decision: u64,
     serial: i64,
     digest: String,
+    #[serde(skip)]
+    observed: Option<String>,
 }
-fn digest(bytes: &[u8]) -> String {
+pub(super) fn digest(bytes: &[u8]) -> String {
     crate::hex::encode(&Sha256::digest(bytes))
 }
 
-fn components(path: &str) -> Result<(&str, &str)> {
+pub(super) fn components(path: &str) -> Result<(&str, &str)> {
     let (reviewer, id) = path
         .strip_suffix(".md")
         .and_then(|s| s.split_once('/'))
@@ -168,6 +171,9 @@ fn components(path: &str) -> Result<(&str, &str)> {
     Ok((reviewer, id))
 }
 impl Document {
+    pub fn observed_digest(&self) -> &str {
+        self.observed.as_deref().unwrap_or(&self.digest)
+    }
     pub fn read(&mut self, dir: &Path) -> Result<Item> {
         let (reviewer, id) = components(&self.path)?;
         ensure!(
@@ -248,41 +254,12 @@ impl Document {
             let new = digest(format!("{}:{actual}", self.serial).as_bytes());
             item.version = i64::from_str_radix(&new[..12], 16)?;
             item.serial = item.version;
-            self.digest = actual;
+            self.observed = Some(actual);
         }
         Ok(item)
     }
 }
 
-pub(super) fn verify_snapshot(dir: &Path, old: &[Document]) -> Result<()> {
-    let expected: HashMap<_, _> = old.iter().map(|d| (d.path.as_str(), &d.digest)).collect();
-    let mut count = 0;
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        if entry.file_name() == "review.json" {
-            continue;
-        }
-        ensure!(
-            entry.file_type()?.is_dir(),
-            "Unexpected review file {}",
-            entry.path().display()
-        );
-        for file in std::fs::read_dir(entry.path())? {
-            let path = file?.path();
-            let relative = path.strip_prefix(dir)?.to_str().unwrap_or_default();
-            let bytes = read_file(&path)?.ok_or_else(|| anyhow!("Finding removed"))?;
-            ensure!(
-                expected
-                    .get(relative)
-                    .is_some_and(|hash| **hash == digest(&bytes)),
-                "Unexpected or modified finding {relative}"
-            );
-            count += 1;
-        }
-    }
-    ensure!(count == old.len(), "Findings changed during save");
-    Ok(())
-}
 pub(super) fn result(s: &Comparison, name: &str) -> Value {
     let Some(mut review) = s.reviews.get(name).cloned() else {
         return Value::Null;

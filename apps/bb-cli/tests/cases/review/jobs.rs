@@ -141,8 +141,11 @@ fn concurrent_claims_lease_a_finding_once() {
     assert_failure(&refused, "already");
     let claim = data(success);
     assert_eq!(claim["items"][0]["key"], key);
-    assert_eq!(f.state()["claim"]["id"], claim["id"]);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(f.claim_path()).unwrap()).unwrap()["id"],
+        claim["id"]
+    );
     f.bb(&["fix", "finish", field(&claim, "id"), "--cancel"]);
-    assert!(f.state()["claim"].is_null());
+    assert!(!f.claim_path().exists());
     assert_eq!(f.findings()[0]["mark"], "queued");
 }

@@ -68,7 +68,7 @@ pub enum Command {
     Review(Review),
     /// Inspect and edit Markdown findings in this worktree
     ///
-    /// Files live under .bb/reviews/<mode>/<branch>/<reviewer>/<id>.md.
+    /// Files live under .bb/reviews/<mode>/<branch>/runs/<run-id>/<reviewer>/<id>.md.
     /// Edit the text or mark in place. Use bb findings delete to remove a finding.
     #[command(subcommand)]
     Findings(Findings),
@@ -554,7 +554,10 @@ mod tests {
             ("init", "preserves reviews"),
             ("config get", ".bb/settings.json"),
             ("config set", "main checkout"),
-            ("findings", ".bb/reviews/<mode>/<branch>/<reviewer>/<id>.md"),
+            (
+                "findings",
+                ".bb/reviews/<mode>/<branch>/runs/<run-id>/<reviewer>/<id>.md",
+            ),
             ("wt merge", "findings and notes"),
             ("wt rm", "findings and notes"),
         ] {

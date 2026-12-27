@@ -688,7 +688,14 @@ mod tests {
         ] {
             let lease = ctx
                 .store
-                .reserve_reviews(&[(name.into(), "cfg".into())], &ctx.hash, true, "b1", 60000)?
+                .reserve_reviews(
+                    &[(name.into(), "cfg".into())],
+                    &ctx.hash,
+                    true,
+                    name,
+                    60000,
+                    Default::default(),
+                )?
                 .remove(0)
                 .1;
             ctx.store.save_review(&lease,name,&serde_json::json!({"hash":ctx.hash,"config":"wrong-cfg","base":"HEAD"}),|_|rows.into_iter().map(|(id,mark)|serde_json::json!({"id":id,"reviewer":name,"key":format!("{name}/{id}"),"file":if name=="a"{"tracked.rs"}else{"untracked.rs"},"mark":mark,"title":"Title","kind":"bug","severity":"major","sections":{},"note":""})).collect())?;
@@ -699,8 +706,17 @@ mod tests {
             true,
             "b1",
             60_000,
+            Default::default(),
         )?;
         let job_b = jobs[0].1.job_id.to_string();
+        ctx.store.write(|s| {
+            s.failures.insert("b".into(), "transient error".into());
+            Ok(())
+        })?;
+        assert_eq!(
+            ctx.store.comparison_records(true)?.failures["b"],
+            "transient error"
+        );
         launches::ticket_on(&db, &target.scope(), "review", crate::domain::now())?;
         // Create untracked.rs so git::untracked marks it unavailable
         std::fs::write(repo.path().join("untracked.rs"), "hi\n")?;

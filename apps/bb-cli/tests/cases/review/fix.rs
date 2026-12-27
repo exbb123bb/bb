@@ -280,10 +280,10 @@ fn abandoned_claims_and_cancelled_headless_fixes_release_feedback() {
     f.mark(key, "queued");
     let claim = f.bb(&["fix", "claim", key]);
     assert_eq!(f.findings()[0]["mark"], "fixing");
-    f.change_state(|s| {
-        assert_eq!(s["claim"]["id"], claim["id"]);
-        s["claim"]["until"] = json!(0);
-    });
+    let mut s: Value = serde_json::from_slice(&fs::read(f.claim_path()).unwrap()).unwrap();
+    assert_eq!(s["id"], claim["id"]);
+    s["until"] = json!(0);
+    fs::write(f.claim_path(), s.to_string()).unwrap();
     assert_eq!(f.findings()[0]["mark"], "queued");
     let ready = f.repo.home.join("started");
     f.set("PROMPT_PATH", &ready);
