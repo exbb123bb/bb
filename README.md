@@ -22,16 +22,20 @@ For the macOS desktop client, see [bbui](apps/bb-ui/README.md).
 
 ## Install
 
-Install directly from GitHub with Cargo:
+Install the CLI from your local checkout using Cargo:
+
+```sh
+./install.sh
+bb --version
+```
+
+The script runs `cargo install --path apps/bb-cli --locked` from the checkout.
+Cargo installs `bb` to `~/.cargo/bin` by default.
+
+To install directly from GitHub with Cargo:
 
 ```sh
 cargo install --git https://github.com/exbb123bb/bb.git --locked bb-cli
-```
-
-Or build and install from a local checkout:
-
-```sh
-cargo install --path apps/bb-cli --locked
 ```
 
 Or build a release binary directly:
