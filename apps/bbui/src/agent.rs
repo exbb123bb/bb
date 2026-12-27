@@ -1,276 +1,565 @@
+mod protocol;
+
+use protocol::{Event, Server};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io;
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const DEFAULT: &str = "default";
+const HISTORY: &str = "conversations.json";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Message {
     role: String,
     text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    id: String,
+    #[serde(default, rename = "type", skip_serializing_if = "String::is_empty")]
+    kind: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    status: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    details: String,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+impl Message {
+    fn user(prompt: Prompt) -> Self {
+        Self {
+            role: "user".into(),
+            text: prompt.text,
+            id: prompt.id,
+            kind: String::new(),
+            status: String::new(),
+            details: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
 struct History {
     thread_id: Option<String>,
     messages: Vec<Message>,
+    #[serde(default)]
+    title: String,
+}
+
+pub struct Submission {
+    pub prompt: String,
+    pub model: String,
+    pub effort: String,
+    pub steer: bool,
+}
+
+struct Prompt {
+    id: String,
+    text: String,
+    model: String,
+    effort: String,
+}
+
+impl Prompt {
+    fn input(&self) -> Value {
+        json!([{"type":"text","text":self.text,"text_elements":[]}])
+    }
 }
 
 #[derive(Default)]
 struct Session {
     history: History,
-    pid: Option<i32>,
-    stopping: Option<Instant>,
+    queue: VecDeque<Prompt>,
+    worker: Option<mpsc::Sender<Event>>,
+    running: bool,
+    stopping: bool,
+    forking: bool,
+    turn: Option<String>,
     error: Option<String>,
 }
 
+impl Session {
+    fn title(&self) -> &str {
+        if !self.history.title.is_empty() {
+            return &self.history.title;
+        }
+        self.history
+            .messages
+            .iter()
+            .find(|m| m.role == "user")
+            .and_then(|m| m.text.lines().next())
+            .unwrap_or("New conversation")
+    }
+
+    fn summary(&self, id: &str) -> Value {
+        let title: String = self.title().chars().take(100).collect();
+        json!({
+            "id": id, "title": title, "running": self.running || self.forking,
+            "canFork": self.history.thread_id.is_some() && !self.running && !self.forking && !self.history.messages.is_empty(),
+        })
+    }
+
+    fn preview(&self) -> Option<String> {
+        if self.running || self.forking {
+            return None;
+        }
+        let text = self.error.as_deref().or_else(|| {
+            let last = self
+                .history
+                .messages
+                .iter()
+                .rev()
+                .find(|m| m.role != "tool")?;
+            (last.role == "assistant").then_some(last.text.as_str())
+        })?;
+        Some(text.chars().take(180).collect())
+    }
+
+    fn snapshot(&self, id: &str) -> Value {
+        let mut summary = self.summary(id);
+        summary["stopping"] = json!(self.stopping);
+        summary["messages"] = json!(self.history.messages);
+        summary["error"] = json!(self.error);
+        summary["queued"] = json!(
+            self.queue
+                .iter()
+                .map(|p| json!({"id":p.id,"text":p.text}))
+                .collect::<Vec<_>>()
+        );
+        summary
+    }
+}
+
+type Histories = BTreeMap<PathBuf, BTreeMap<String, History>>;
+type Entries = BTreeMap<PathBuf, BTreeMap<String, Session>>;
+type Change = Arc<dyn Fn(&Path) + Send + Sync>;
+
 struct Sessions {
     dir: PathBuf,
-    entries: BTreeMap<PathBuf, Session>,
+    entries: Entries,
     load_error: Option<String>,
 }
 
 #[derive(Clone)]
-pub struct Agents(Arc<Mutex<Sessions>>);
+pub struct Agents {
+    sessions: Arc<Mutex<Sessions>>,
+    change: Change,
+}
+
+#[derive(Default)]
+pub struct WorktreeActivity {
+    pub running: bool,
+    pub inbox: Vec<Value>,
+    pub conversations: Vec<Value>,
+    pub session: Value,
+}
 
 impl Agents {
     pub fn running(&self) -> bool {
-        self.0
+        self.sessions
             .lock()
             .unwrap()
             .entries
             .values()
-            .any(|session| session.pid.is_some())
+            .flat_map(BTreeMap::values)
+            .any(|session| session.running || session.forking)
     }
 
-    pub fn new(dir: PathBuf) -> Self {
-        let history = match fs::read(dir.join("agent-history.json")) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| error.to_string()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-            Err(error) => Err(error.to_string()),
+    pub fn shutdown(&self) {
+        let workers: Vec<_> = {
+            let mut sessions = self.sessions.lock().unwrap();
+            sessions
+                .entries
+                .values_mut()
+                .flat_map(BTreeMap::values_mut)
+                .filter_map(|session| session.worker.take())
+                .collect()
         };
-        let (entries, load_error) = match history {
-            Ok(history) => (
-                history
+        for worker in workers {
+            let (send, receive) = mpsc::channel();
+            if worker.send(Event::Shutdown(send)).is_ok() {
+                let _ = receive.recv_timeout(Duration::from_secs(2));
+            }
+        }
+    }
+
+    pub fn new(dir: PathBuf, change: impl Fn(&Path) + Send + Sync + 'static) -> Self {
+        let (histories, load_error) = match load_history(&dir) {
+            Ok(history) => (history, None),
+            Err(error) => (
+                BTreeMap::new(),
+                Some(format!("Could not load agent history: {error}")),
+            ),
+        };
+        let entries = histories
+            .into_iter()
+            .map(|(path, histories)| {
+                let entries = histories
                     .into_iter()
-                    .map(|(path, history)| {
+                    .map(|(id, mut history)| {
+                        finish_messages(&mut history, "interrupted");
                         (
-                            path,
+                            id,
                             Session {
                                 history,
                                 ..Session::default()
                             },
                         )
                     })
-                    .collect(),
-                None,
-            ),
-            Err(error) => (
-                BTreeMap::new(),
-                Some(format!("Could not load agent history: {error}")),
-            ),
-        };
-        Self(Arc::new(Mutex::new(Sessions {
-            dir,
-            entries,
-            load_error,
-        })))
+                    .collect();
+                (path, entries)
+            })
+            .collect();
+        Self {
+            sessions: Arc::new(Mutex::new(Sessions {
+                dir,
+                entries,
+                load_error,
+            })),
+            change: Arc::new(change),
+        }
     }
 
-    pub fn snapshot(&self, path: &str) -> Value {
-        let sessions = self.0.lock().unwrap();
-        match worktree(path) {
-            Ok(path) => {
-                let session = sessions.entries.get(&path);
-                json!({
-                    "running": session.is_some_and(|session| session.pid.is_some()),
-                    "messages": session.map(|session| session.history.messages.as_slice()).unwrap_or_default(),
-                    "error": sessions.load_error.as_deref().or_else(|| session.and_then(|session| session.error.as_deref())),
-                })
+    pub fn activity(&self, path: &str, active: bool, selected: Option<&str>) -> WorktreeActivity {
+        let sessions = self.sessions.lock().unwrap();
+        let mut result = WorktreeActivity::default();
+        if let Some(error) = &sessions.load_error {
+            if active {
+                result.session = json!({"id":DEFAULT,"title":"Conversation","running":false,"messages":[],"queued":[],"error":error});
             }
-            Err(error) => json!({ "running": false, "messages": [], "error": error }),
+            return result;
         }
+        let Some(entries) = sessions.entries.get(Path::new(path)) else {
+            return result;
+        };
+        let current = selected.or_else(|| {
+            entries
+                .get_key_value(DEFAULT)
+                .or_else(|| entries.first_key_value())
+                .map(|(id, _)| id.as_str())
+        });
+        for (id, session) in entries {
+            result.running |= session.running || session.forking;
+            if let Some(preview) = session.preview() {
+                result.inbox.push(json!({"path":path,"conversation":id,"failed":session.error.is_some(),"preview":preview}));
+            }
+            if active {
+                result.conversations.push(session.summary(id));
+                if Some(id.as_str()) == current {
+                    result.session = session.snapshot(id);
+                }
+            }
+        }
+        result
+    }
+
+    pub fn create(&self, path: &str) -> Result<String, String> {
+        let key = Key::new(path, &identifier())?;
+        self.insert(&key, Session::default())?;
+        Ok(key.id)
+    }
+
+    fn insert(&self, key: &Key, session: Session) -> Result<(), String> {
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.check()?;
+        sessions
+            .entries
+            .entry(key.path.clone())
+            .or_default()
+            .insert(key.id.clone(), session);
+        if let Err(error) = sessions.save() {
+            sessions.entries.get_mut(&key.path).unwrap().remove(&key.id);
+            return Err(error);
+        }
+        drop(sessions);
+        (self.change)(&key.path);
+        Ok(())
+    }
+
+    pub fn fork(&self, path: &str, conversation: &str) -> Result<String, String> {
+        let source = Key::new(path, conversation)?;
+        let key = Key::new(path, &identifier())?;
+        // Reserve the source until Codex has copied its durable history.
+        let mut history = {
+            let mut sessions = self.sessions.lock().unwrap();
+            sessions.check()?;
+            let session = sessions.get_mut(&source)?;
+            if session.running || session.forking {
+                return Err("Wait for this turn to finish before forking.".into());
+            }
+            if session.history.thread_id.is_none() || session.history.messages.is_empty() {
+                return Err("Send a message before forking this conversation.".into());
+            }
+            let mut history = session.history.clone();
+            history.title = format!("Fork of {}", session.title());
+            session.forking = true;
+            history
+        };
+        (self.change)(&source.path);
+        let result = (|| {
+            let (mut server, sender, events) = Server::spawn(&key.path)?;
+            server.listen(&events, "initialize", protocol::initialize())?;
+            server.initialized()?;
+            let mut params = thread_params(&key.path);
+            params["threadId"] = json!(history.thread_id);
+            params["excludeTurns"] = json!(true);
+            params["deferGoalContinuation"] = json!(true);
+            let result = server.listen(&events, "thread/fork", params)?;
+            let id = thread_id(&result)?;
+            history.thread_id = Some(id.clone());
+            self.insert(
+                &key,
+                Session {
+                    history,
+                    worker: Some(sender),
+                    ..Session::default()
+                },
+            )?;
+            self.launch(key.clone(), server, events, Some(id));
+            Ok(key.id)
+        })();
+        self.sessions.lock().unwrap().get_mut(&source)?.forking = false;
+        (self.change)(&source.path);
+        result
     }
 
     pub fn send(
         &self,
         path: &str,
-        prompt: String,
-        model: &str,
-        effort: &str,
+        conversation: &str,
+        submission: Submission,
     ) -> Result<(), String> {
-        self.send_with(path, prompt, |path, id| codex(path, id, model, effort))
-    }
-
-    fn send_with(
-        &self,
-        path: &str,
-        prompt: String,
-        command: impl FnOnce(&Path, Option<&str>) -> Command,
-    ) -> Result<(), String> {
-        let path = worktree(path)?;
+        let Submission {
+            prompt,
+            model,
+            effort,
+            steer,
+        } = submission;
+        let key = Key::new(path, conversation)?;
         if prompt.trim().is_empty() {
             return Err("Enter a message first.".into());
         }
-        let mut sessions = self.0.lock().unwrap();
-        if let Some(error) = &sessions.load_error {
-            return Err(error.clone());
+        let prompt = Prompt {
+            id: identifier(),
+            text: prompt,
+            model,
+            effort,
+        };
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.check()?;
+        if conversation == DEFAULT {
+            let entries = sessions.entries.entry(key.path.clone()).or_default();
+            entries.entry(DEFAULT.into()).or_default();
         }
-        let session = sessions.entries.entry(path.clone()).or_default();
-        if session.pid.is_some() {
-            return Err("Codex is already running in this worktree.".into());
+        let session = sessions.get_mut(&key)?;
+        if session.forking {
+            return Err("Wait for the conversation to finish forking.".into());
         }
+        if session.stopping {
+            return Err("Wait for Codex to stop before sending a message.".into());
+        }
+        if steer && session.running {
+            let worker = session
+                .worker
+                .clone()
+                .ok_or("Codex is not ready to steer yet.")?;
+            let turn = session
+                .turn
+                .clone()
+                .ok_or("Wait for the turn to start before steering.")?;
+            drop(sessions);
+            return request_action(&worker, |reply| Event::Steer(turn, prompt, reply));
+        }
+        if session.worker.is_none() {
+            let (server, sender, events) = Server::spawn(&key.path)?;
+            session.worker = Some(sender);
+            self.launch(key.clone(), server, events, None);
+        }
+        session
+            .worker
+            .as_ref()
+            .unwrap()
+            .send(Event::Wake)
+            .map_err(|_| "Codex disconnected.".to_owned())?;
+        session.queue.push_back(prompt);
+        session.running = true;
         session.error = None;
-        let mut child = command(&path, session.history.thread_id.as_deref())
-            .spawn()
-            .map_err(|error| format!("Could not start Codex: {error}"))?;
-        session.history.messages.push(Message {
-            role: "user".into(),
-            text: prompt.clone(),
-        });
-        if let Err(error) = sessions.save() {
-            let _ = child.kill();
-            let _ = child.wait();
-            sessions
-                .entries
-                .get_mut(&path)
-                .unwrap()
-                .history
-                .messages
-                .pop();
-            return Err(error);
-        }
-        let session = sessions.entries.get_mut(&path).unwrap();
-        session.pid = Some(child.id() as i32);
-        session.stopping = None;
-        let stdout = child.stdout.take().unwrap();
-        let stderr = child.stderr.take().unwrap();
-        let mut stdin = child.stdin.take().unwrap();
-        let (events, receiver) = mpsc::sync_channel(32);
-        let diagnostics = Arc::new(Mutex::new(Vec::new()));
-        let stderr_buffer = diagnostics.clone();
-        thread::spawn(move || {
-            let _ = stdin.write_all(prompt.as_bytes());
-        });
-        thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
-                if events.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        thread::spawn(move || {
-            let mut stderr = stderr;
-            let mut chunk = [0; 4096];
-            while let Ok(count @ 1..) = stderr.read(&mut chunk) {
-                let mut tail = stderr_buffer.lock().unwrap();
-                tail.extend_from_slice(&chunk[..count]);
-                let extra = tail.len().saturating_sub(8192);
-                tail.drain(..extra);
-            }
-        });
-        let agents = self.clone();
-        thread::spawn(move || {
-            let tick = Duration::from_millis(50);
-            loop {
-                match receiver.recv_timeout(tick) {
-                    Ok(line) => agents.record(&path, &line),
-                    Err(mpsc::RecvTimeoutError::Disconnected) => thread::sleep(tick),
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
-                }
-                let mut sessions = agents.0.lock().unwrap();
-                let status = match child.try_wait() {
-                    Ok(None) => {
-                        let session = &sessions.entries[&path];
-                        if session
-                            .stopping
-                            .is_some_and(|start| start.elapsed() >= Duration::from_secs(1))
-                        {
-                            // Force termination if Codex did not handle the interrupt.
-                            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
-                        }
-                        continue;
-                    }
-                    Ok(Some(status)) => status,
-                    Err(error) => {
-                        let session = sessions.entries.get_mut(&path).unwrap();
-                        session.pid = None;
-                        session.error = Some(format!("Could not wait for Codex: {error}"));
-                        break;
-                    }
-                };
-                // The process may exit before the pipe reader delivers its final events.
-                let deadline = Instant::now() + tick;
-                while let Ok(line) =
-                    receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                {
-                    sessions.record(&path, &line);
-                }
-                let session = sessions.entries.get_mut(&path).unwrap();
-                session.pid = None;
-                if session.stopping.is_some() {
-                    session.error = Some("Codex run stopped.".into());
-                } else if !status.success() && session.error.is_none() {
-                    let stderr = diagnostics.lock().unwrap();
-                    let details = String::from_utf8_lossy(&stderr);
-                    let last_line = details.lines().rev().find(|line| !line.trim().is_empty());
-                    session.error = Some(match last_line {
-                        Some(line) => format!("Codex exited with {status}: {line}"),
-                        None => format!("Codex exited with {status}."),
-                    });
-                }
-                break;
-            }
-        });
+        drop(sessions);
+        (self.change)(&key.path);
         Ok(())
     }
 
-    fn record(&self, path: &Path, line: &str) {
-        self.0.lock().unwrap().record(path, line);
+    pub fn stop(&self, path: &str, conversation: &str) -> Result<(), String> {
+        let key = Key::new(path, conversation)?;
+        let worker = {
+            let mut sessions = self.sessions.lock().unwrap();
+            let session = sessions.get_mut(&key)?;
+            if !session.running || session.stopping {
+                return Ok(());
+            }
+            let worker = session
+                .worker
+                .clone()
+                .ok_or("This conversation is being forked.")?;
+            session.stopping = true;
+            worker
+        };
+        (self.change)(&key.path);
+        let result = request_action(&worker, Event::Stop);
+        if result.is_err() {
+            self.sessions.lock().unwrap().get_mut(&key)?.stopping = false;
+            (self.change)(&key.path);
+        }
+        result
     }
 
-    pub fn stop(&self, path: &str) -> Result<(), String> {
-        let path = worktree(path)?;
-        let mut sessions = self.0.lock().unwrap();
-        if let Some(session) = sessions.entries.get_mut(&path)
-            && let Some(pid) = session.pid
-            && session.stopping.is_none()
-        {
-            // Every Codex invocation starts its own group so stop also reaches its subprocesses.
-            if unsafe { libc::kill(-pid, libc::SIGINT) } != 0 {
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() != Some(libc::ESRCH) {
-                    return Err(format!("Could not stop Codex: {error}"));
-                }
-            }
-            session.stopping = Some(Instant::now());
-        }
+    pub fn remove_queued(&self, path: &str, conversation: &str, id: &str) -> Result<(), String> {
+        let key = Key::new(path, conversation)?;
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.get_mut(&key)?.queue.retain(|p| p.id != id);
+        drop(sessions);
+        (self.change)(&key.path);
         Ok(())
+    }
+
+    fn launch(
+        &self,
+        key: Key,
+        server: Server,
+        events: mpsc::Receiver<Event>,
+        thread_id: Option<String>,
+    ) {
+        let mut worker = Worker {
+            key,
+            sessions: Arc::downgrade(&self.sessions),
+            change: self.change.clone(),
+            server,
+            events,
+            pending: VecDeque::new(),
+            thread_id,
+            turn: None,
+            stop_deadline: None,
+        };
+        thread::spawn(move || {
+            if let Err(error) = worker.run() {
+                worker.update(true, |session| {
+                    let was_running = session.running;
+                    session.running = false;
+                    session.stopping = false;
+                    session.turn = None;
+                    session.worker = None;
+                    finish_messages(&mut session.history, "interrupted");
+                    if was_running {
+                        session.error = Some(error);
+                    }
+                });
+            }
+        });
     }
 }
 
+fn request_action(
+    worker: &mpsc::Sender<Event>,
+    event: impl FnOnce(mpsc::Sender<Result<(), String>>) -> Event,
+) -> Result<(), String> {
+    let (send, receive) = mpsc::channel();
+    worker
+        .send(event(send))
+        .map_err(|_| "Codex disconnected.".to_owned())?;
+    receive
+        .recv_timeout(REQUEST_TIMEOUT)
+        .map_err(|_| "Codex did not respond in time.".to_owned())?
+}
+
+#[derive(Clone)]
+struct Key {
+    path: PathBuf,
+    id: String,
+}
+
+impl Key {
+    fn new(path: &str, id: &str) -> Result<Self, String> {
+        let path = Path::new(path);
+        if !path.is_absolute() || !path.is_dir() {
+            return Err("The worktree directory is unavailable.".into());
+        }
+        let path = path
+            .canonicalize()
+            .map_err(|error| format!("Could not open worktree: {error}"))?;
+        Ok(Self {
+            path,
+            id: id.into(),
+        })
+    }
+}
+
+fn identifier() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "{}-{}-{}",
+        stamp(),
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+fn stamp() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+}
+
+fn load_history(dir: &Path) -> Result<Histories, Box<dyn std::error::Error>> {
+    match fs::read(dir.join(HISTORY)) {
+        Ok(bytes) => return Ok(serde_json::from_slice(&bytes)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let old: BTreeMap<PathBuf, History> = match fs::read(dir.join("agent-history.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
+        Err(error) => return Err(error.into()),
+    };
+    Ok(old
+        .into_iter()
+        .map(|(path, history)| (path, BTreeMap::from([(DEFAULT.into(), history)])))
+        .collect())
+}
+
 impl Sessions {
+    fn check(&self) -> Result<(), String> {
+        self.load_error.clone().map_or(Ok(()), Err)
+    }
+
+    fn get_mut(&mut self, key: &Key) -> Result<&mut Session, String> {
+        self.entries
+            .get_mut(&key.path)
+            .and_then(|entries| entries.get_mut(&key.id))
+            .ok_or_else(|| "Conversation unavailable.".into())
+    }
+
     fn save(&self) -> Result<(), String> {
-        let history: BTreeMap<_, _> = self
+        let history: BTreeMap<_, BTreeMap<_, _>> = self
             .entries
             .iter()
-            .map(|(key, session)| (key, &session.history))
+            .map(|(path, sessions)| {
+                (
+                    path,
+                    sessions
+                        .iter()
+                        .map(|(id, session)| (id, &session.history))
+                        .collect(),
+                )
+            })
             .collect();
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let temporary = self
-            .dir
-            .join(format!("agent-history-{}-{stamp}.tmp", std::process::id()));
+        let temporary = self.dir.join(format!("conversations-{}.tmp", identifier()));
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             fs::create_dir_all(&self.dir)?;
             let mut file = OpenOptions::new()
@@ -281,62 +570,406 @@ impl Sessions {
             let result = (|| {
                 serde_json::to_writer(&mut file, &history)?;
                 file.sync_all()?;
-                fs::rename(&temporary, self.dir.join("agent-history.json"))?;
+                fs::rename(&temporary, self.dir.join(HISTORY))?;
                 Ok(())
             })();
             if result.is_err() {
-                let _ = fs::remove_file(&temporary);
+                let _ = fs::remove_file(temporary);
             }
             result
         })();
         result.map_err(|error| format!("Could not save agent history: {error}"))
     }
+}
 
-    fn record(&mut self, path: &Path, line: &str) {
-        let Ok(event) = serde_json::from_str::<Value>(line) else {
-            return;
-        };
-        let session = self.entries.get_mut(path).unwrap();
-        match event["type"].as_str() {
-            Some("thread.started") => {
-                let Some(id) = event["thread_id"].as_str() else {
-                    return;
-                };
-                session.history.thread_id = Some(id.into());
+struct Worker {
+    key: Key,
+    sessions: Weak<Mutex<Sessions>>,
+    change: Change,
+    server: Server,
+    events: mpsc::Receiver<Event>,
+    pending: VecDeque<Event>,
+    thread_id: Option<String>,
+    turn: Option<String>,
+    stop_deadline: Option<Instant>,
+}
+
+impl Worker {
+    fn run(&mut self) -> Result<(), String> {
+        if self.thread_id.is_none() {
+            self.request("initialize", protocol::initialize())?;
+            self.server.initialized()?;
+        }
+        loop {
+            if self.sessions.strong_count() == 0 {
+                return Ok(());
             }
-            Some("item.completed") if event["item"]["type"] == "agent_message" => {
-                let Some(text) = event["item"]["text"].as_str() else {
-                    return;
-                };
-                session.history.messages.push(Message {
-                    role: "assistant".into(),
-                    text: text.into(),
+            if self
+                .stop_deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+            {
+                return Err("Codex did not finish interrupting the turn.".into());
+            }
+            let event = match self.pending.pop_front() {
+                Some(event) => event,
+                None => match self.events.recv_timeout(Duration::from_millis(100)) {
+                    Ok(event) => event,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(_) => Event::Closed,
+                },
+            };
+            match event {
+                Event::Wake if self.turn.is_none() => self.next_turn()?,
+                Event::Wake => {}
+                Event::Line(event) => self.record(event)?,
+                Event::Stop(reply) => {
+                    let result = self.stop();
+                    let _ = reply.send(result);
+                }
+                Event::Steer(expected, prompt, reply) => {
+                    let result = self.steer(&expected, prompt);
+                    let _ = reply.send(result);
+                }
+                Event::Shutdown(reply) => {
+                    self.server.terminate();
+                    let _ = reply.send(());
+                    return Ok(());
+                }
+                Event::Closed => return Err("Codex disconnected.".into()),
+            }
+        }
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.server.call(&self.events, method, params, |event| {
+            self.pending.push_back(event)
+        })
+    }
+
+    fn update<T>(&self, persist: bool, update: impl FnOnce(&mut Session) -> T) -> Option<T> {
+        let sessions = self.sessions.upgrade()?;
+        let mut sessions = sessions.lock().unwrap();
+        let result = update(sessions.get_mut(&self.key).ok()?);
+        if persist && let Err(error) = sessions.save() {
+            sessions.get_mut(&self.key).ok()?.error = Some(error);
+        }
+        drop(sessions);
+        (self.change)(&self.key.path);
+        Some(result)
+    }
+
+    fn next_turn(&mut self) -> Result<(), String> {
+        let prompt = self
+            .update(false, |session| {
+                if !session.running {
+                    return None;
+                }
+                if session.stopping || session.queue.is_empty() {
+                    session.running = false;
+                    session.stopping = false;
+                    return None;
+                }
+                session.queue.pop_front()
+            })
+            .flatten();
+        let Some(prompt) = prompt else {
+            return Ok(());
+        };
+        let result = self.start(&prompt);
+        match result {
+            Ok(turn) => {
+                self.turn = Some(turn.clone());
+                self.update(true, |session| {
+                    session.turn = Some(turn);
+                    session.history.messages.push(Message::user(prompt));
                 });
             }
-            Some("turn.failed") => {
-                session.error = Some(
-                    event["error"]["message"]
-                        .as_str()
-                        .unwrap_or("Codex turn failed.")
-                        .into(),
-                );
-                return;
+            Err(error) => {
+                self.update(false, |session| session.queue.push_front(prompt));
+                // A failed request may have timed out after starting a turn. Reconnect
+                // instead of reusing a server with uncertain turn state.
+                return Err(error);
             }
-            _ => return,
         }
-        if let Err(error) = self.save() {
-            self.entries.get_mut(path).unwrap().error = Some(error);
+        Ok(())
+    }
+
+    fn start(&mut self, prompt: &Prompt) -> Result<String, String> {
+        if self.thread_id.is_none() {
+            let previous = self
+                .update(false, |session| session.history.thread_id.clone())
+                .flatten();
+            let mut params = thread_params(&self.key.path);
+            let method = if let Some(id) = previous {
+                params["threadId"] = json!(id);
+                params["excludeTurns"] = json!(true);
+                "thread/resume"
+            } else {
+                "thread/start"
+            };
+            let id = thread_id(&self.request(method, params)?)?;
+            self.update(true, |session| session.history.thread_id = Some(id.clone()));
+            self.thread_id = Some(id);
+        }
+        let mut params = json!({
+            "threadId":self.thread_id, "input":prompt.input(), "clientUserMessageId":prompt.id,
+        });
+        if !prompt.model.is_empty() {
+            params["model"] = json!(prompt.model);
+        }
+        if !prompt.effort.is_empty() {
+            params["effort"] = json!(prompt.effort);
+        }
+        let response = self.request("turn/start", params)?;
+        response["turn"]["id"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "Codex returned a turn without an ID.".into())
+    }
+
+    fn steer(&mut self, expected: &str, prompt: Prompt) -> Result<(), String> {
+        if self.turn.as_deref() != Some(expected) {
+            return Err("That turn has ended. Send the message to start a new turn.".into());
+        }
+        self.request(
+            "turn/steer",
+            json!({
+                "threadId":self.thread_id, "expectedTurnId":expected, "input":prompt.input(),
+                "clientUserMessageId":prompt.id,
+            }),
+        )?;
+        self.update(true, |session| {
+            session.history.messages.push(Message::user(prompt))
+        });
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<(), String> {
+        // Completion clears the stop flag. A delayed request must not interrupt a later turn.
+        if let Some(turn) = &self.turn
+            && self.update(false, |session| session.stopping) == Some(true)
+        {
+            self.request(
+                "turn/interrupt",
+                json!({"threadId":self.thread_id,"turnId":turn}),
+            )?;
+            self.stop_deadline = Some(Instant::now() + Duration::from_secs(5));
+        }
+        Ok(())
+    }
+
+    fn record(&mut self, event: Value) -> Result<(), String> {
+        if event.get("method").is_some() && event.get("id").is_some() {
+            return self.server.reject(&event["id"]);
+        }
+        let params = &event["params"];
+        if self.turn.is_none() || params["threadId"].as_str() != self.thread_id.as_deref() {
+            return Ok(());
+        }
+        if event["method"] == "turn/completed"
+            && params["turn"]["id"].as_str() == self.turn.as_deref()
+        {
+            self.turn = None;
+            self.stop_deadline = None;
+            self.update(true, |session| {
+                let status = params["turn"]["status"].as_str().unwrap_or("failed");
+                finish_messages(&mut session.history, status);
+                session.turn = None;
+                if session.stopping || status != "completed" || session.queue.is_empty() {
+                    session.running = false;
+                }
+                session.stopping = false;
+                if status == "failed" {
+                    session.error = Some(
+                        params["turn"]["error"]["message"]
+                            .as_str()
+                            .unwrap_or("Codex turn failed.")
+                            .into(),
+                    );
+                }
+            });
+            return self.next_turn();
+        }
+        if params["turnId"].as_str() != self.turn.as_deref() {
+            return Ok(());
+        }
+        match event["method"].as_str() {
+            Some(method @ ("item/started" | "item/completed")) => {
+                let completed = method == "item/completed";
+                if let Some(message) = item_message(&params["item"], completed) {
+                    self.update(completed, |session| upsert(&mut session.history, message));
+                }
+            }
+            Some(
+                method @ ("item/agentMessage/delta"
+                | "item/plan/delta"
+                | "item/commandExecution/outputDelta"),
+            ) => {
+                if let (Some(id), Some(delta)) =
+                    (params["itemId"].as_str(), params["delta"].as_str())
+                {
+                    self.update(false, |session| {
+                        append_delta(&mut session.history, method, id, delta)
+                    });
+                }
+            }
+            Some("item/mcpToolCall/progress") => {
+                if let (Some(id), Some(text)) =
+                    (params["itemId"].as_str(), params["message"].as_str())
+                {
+                    self.update(false, |session| {
+                        append_delta(&mut session.history, "progress", id, text)
+                    });
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+fn thread_params(path: &Path) -> Value {
+    json!({"cwd":path,"approvalPolicy":"never","sandbox":"workspace-write"})
+}
+
+fn thread_id(result: &Value) -> Result<String, String> {
+    result["thread"]["id"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "Codex returned a thread without an ID.".into())
+}
+
+fn finish_messages(history: &mut History, status: &str) {
+    for message in history
+        .messages
+        .iter_mut()
+        .filter(|message| message.status == "inProgress")
+    {
+        message.status = status.into();
+    }
+}
+
+fn item_message(item: &Value, completed: bool) -> Option<Message> {
+    let kind = item["type"].as_str()?;
+    let field = |key: &str| item[key].as_str().unwrap_or_default();
+    let text = match kind {
+        "agentMessage" | "plan" => field("text").into(),
+        "commandExecution" => field("command").into(),
+        "fileChange" => item["changes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|change| change["path"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        "mcpToolCall" => format!("{} · {}", field("server"), field("tool")),
+        "dynamicToolCall" => field("tool").into(),
+        "collabAgentToolCall" => field("tool").into(),
+        "subAgentActivity" => field("agentPath").into(),
+        "webSearch" => field("query").into(),
+        "imageView" => field("path").into(),
+        "imageGeneration" => "Generate image".into(),
+        _ => return None,
+    };
+    let details = match kind {
+        "commandExecution" => field("aggregatedOutput").into(),
+        "mcpToolCall" => item["error"]["message"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| text_content(&item["result"]["content"])),
+        "dynamicToolCall" => text_content(&item["contentItems"]),
+        "collabAgentToolCall" => item["agentsStates"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(id, state)| {
+                let status = state["status"].as_str().unwrap_or_default();
+                let message = state["message"].as_str().unwrap_or_default();
+                format!("{id} {status} {message}").trim_end().to_owned()
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        "subAgentActivity" => field("kind").into(),
+        _ => String::new(),
+    };
+    Some(Message {
+        role: if kind == "agentMessage" {
+            "assistant"
+        } else {
+            "tool"
+        }
+        .into(),
+        text,
+        id: item["id"].as_str()?.into(),
+        kind: kind.into(),
+        status: if completed {
+            item["status"]
+                .as_str()
+                .filter(|status| *status != "inProgress")
+                .unwrap_or("completed")
+        } else {
+            "inProgress"
+        }
+        .into(),
+        details: tail(&details).into(),
+    })
+}
+
+fn text_content(content: &Value) -> String {
+    content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn upsert(history: &mut History, mut message: Message) {
+    if let Some(existing) = history
+        .messages
+        .iter_mut()
+        .rev()
+        .find(|m| m.id == message.id)
+    {
+        if message.text.is_empty() {
+            message.text = std::mem::take(&mut existing.text);
+        }
+        if message.details.is_empty() {
+            message.details = std::mem::take(&mut existing.details);
+        }
+        *existing = message;
+    } else {
+        history.messages.push(message);
+    }
+}
+
+fn append_delta(history: &mut History, method: &str, id: &str, delta: &str) {
+    if let Some(item) = history.messages.iter_mut().rev().find(|m| m.id == id) {
+        if matches!(method, "item/agentMessage/delta" | "item/plan/delta") {
+            item.text.push_str(delta);
+        } else {
+            if method == "progress" && !item.details.is_empty() {
+                item.details.push('\n');
+            }
+            item.details.push_str(delta);
+            item.details = tail(&item.details).into();
+        }
+    } else if matches!(method, "item/agentMessage/delta" | "item/plan/delta") {
+        let kind = if method == "item/agentMessage/delta" {
+            "agentMessage"
+        } else {
+            "plan"
+        };
+        if let Some(message) = item_message(&json!({"id":id,"type":kind,"text":delta}), false) {
+            history.messages.push(message);
         }
     }
 }
 
-fn worktree(path: &str) -> Result<PathBuf, String> {
-    let path = Path::new(path);
-    if !path.is_absolute() || !path.is_dir() {
-        return Err("The worktree directory is unavailable.".into());
-    }
-    path.canonicalize()
-        .map_err(|error| format!("Could not open worktree: {error}"))
+fn tail(output: &str) -> &str {
+    const LIMIT: usize = 16_384;
+    &output[output.ceil_char_boundary(output.len().saturating_sub(LIMIT))..]
 }
 
 #[derive(Deserialize, Serialize)]
@@ -383,248 +1016,13 @@ fn choices(config: &Value, catalog: &Value) -> Result<Value, String> {
 }
 
 pub fn models(path: String) -> Result<Value, String> {
-    let mut child = Command::new("codex")
-        .arg("app-server")
-        .current_dir(&path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("Could not start Codex: {e}"))?;
-    let mut input = child.stdin.take().unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let mut request = |id: u32, method: &str, params: Value| -> Result<Value, String> {
-            writeln!(
-                input,
-                "{}",
-                json!({"id":id,"method":method,"params":params})
-            )
-            .map_err(|e| e.to_string())?;
-            for line in lines.by_ref() {
-                let mut reply: Value = serde_json::from_str(&line.map_err(|e| e.to_string())?)
-                    .map_err(|e| e.to_string())?;
-                if reply["id"] == id {
-                    if reply["result"].is_null() {
-                        return Err(format!("Codex {method} failed"));
-                    }
-                    return Ok(reply["result"].take());
-                }
-            }
-            Err("Codex closed before returning model settings.".into())
-        };
-        let mut load = || {
-            request(
-                1,
-                "initialize",
-                json!({"clientInfo":{"name":"bbui","version":env!("CARGO_PKG_VERSION")}}),
-            )?;
-            let config = request(2, "config/read", json!({"cwd":path}))?;
-            let catalog = request(3, "model/list", json!({}))?;
-            choices(&config["config"], &catalog)
-        };
-        let _ = tx.send(load());
-    });
-    let result = rx.recv_timeout(Duration::from_secs(8));
-    let _ = child.kill();
-    let _ = child.wait();
-    result.map_err(|_| "Could not load Codex settings in time.".to_string())?
-}
-
-fn codex(path: &Path, thread_id: Option<&str>, model: &str, effort: &str) -> Command {
-    let mut command = Command::new("codex");
-    command.args([
-        "-a",
-        "never",
-        "exec",
-        "--sandbox",
-        "workspace-write",
-        "--json",
-    ]);
-    if thread_id.is_some() {
-        command.arg("resume");
-    }
-    if !model.is_empty() {
-        command.arg(format!("--model={model}"));
-    }
-    if !effort.is_empty() {
-        command.arg(format!("--effort={effort}"));
-    }
-    if let Some(thread_id) = thread_id {
-        command.args(["--", thread_id]);
-    }
-    command
-        .arg("-")
-        .current_dir(path)
-        .process_group(0)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    command
+    let (mut server, _sender, events) = Server::spawn(Path::new(&path))?;
+    server.listen(&events, "initialize", protocol::initialize())?;
+    server.initialized()?;
+    let config = server.listen(&events, "config/read", json!({"cwd":path}))?;
+    let catalog = server.listen(&events, "model/list", json!({}))?;
+    choices(&config["config"], &catalog)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn history_reopens_with_only_the_selected_worktree_messages() {
-        let dir = std::env::temp_dir().join(format!("bbui-agent-test-{}", std::process::id()));
-        let tree = dir.join("tree");
-        let other = dir.join("other");
-        fs::create_dir_all(&tree).unwrap();
-        fs::create_dir_all(&other).unwrap();
-        let tree = tree.canonicalize().unwrap();
-        let agents = Agents::new(dir.clone());
-        agents
-            .0
-            .lock()
-            .unwrap()
-            .entries
-            .insert(tree.clone(), Session::default());
-        agents.record(
-            &tree,
-            r#"{"type":"thread.started","thread_id":"test-thread"}"#,
-        );
-        agents.record(
-            &tree,
-            r#"{"type":"item.completed","item":{"type":"reasoning","text":"internal"}}"#,
-        );
-        agents.record(
-            &tree,
-            r#"{"type":"item.completed","item":{"type":"agent_message","text":"Ready."}}"#,
-        );
-        agents.record(
-            &tree,
-            r#"{"type":"turn.failed","error":{"message":"Test failure"}}"#,
-        );
-        assert_eq!(
-            agents.snapshot(tree.to_str().unwrap())["error"],
-            "Test failure"
-        );
-        let reopened = Agents::new(dir.clone());
-        assert_eq!(
-            reopened.snapshot(tree.to_str().unwrap()),
-            json!({
-                "running": false,
-                "messages": [{"role": "assistant", "text": "Ready."}],
-                "error": null,
-            })
-        );
-        assert_eq!(
-            reopened.snapshot(other.to_str().unwrap())["messages"],
-            json!([])
-        );
-        assert_eq!(
-            reopened.0.lock().unwrap().entries[&tree]
-                .history
-                .thread_id
-                .as_deref(),
-            Some("test-thread")
-        );
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn stream_and_stop_a_local_test_process() {
-        let dir = std::env::temp_dir().join(format!("bbui-agent-stream-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let tree = dir.to_str().unwrap();
-        let agents = Agents::new(dir.clone());
-        agents.send_with(tree, "First prompt".into(), |path, thread_id| {
-            assert_eq!(thread_id, None);
-            let mut command = Command::new("/bin/sh");
-            command.args(["-c", r#"
-                [ "$(cat)" = 'First prompt' ] || exit 1
-                printf '%s\n' '{"type":"thread.started","thread_id":"test-thread"}' '{"type":"item.completed","item":{"type":"agent_message","text":"Result"}}'
-                exec sleep 30
-            "#]);
-            command.current_dir(path).process_group(0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-            command
-        }).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let snapshot = agents.snapshot(tree);
-            assert_eq!(snapshot["running"], true);
-            if snapshot["messages"].as_array().unwrap().len() == 2 {
-                assert_eq!(snapshot["messages"][1]["text"], "Result");
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "Timed out waiting for JSON output"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
-        agents.stop(tree).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while agents.snapshot(tree)["running"] == true {
-            assert!(
-                Instant::now() < deadline,
-                "Timed out waiting for cancellation"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(agents.snapshot(tree)["error"], "Codex run stopped.");
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn configured_defaults_override_catalog_defaults() {
-        let config = json!({"model":"custom","model_reasoning_effort":"medium"});
-        let catalog = json!({"data":[{"model":"sample","displayName":"Sample","isDefault":true,
-            "hidden":false,"defaultReasoningEffort":"low","supportedReasoningEfforts":[]}]});
-        let choices = choices(&config, &catalog).unwrap();
-        assert_eq!(choices["model"], "custom");
-        assert_eq!(choices["effort"], "medium");
-    }
-
-    #[test]
-    fn catalog_excludes_hidden_models_and_keeps_model_specific_efforts() {
-        let models = visible_models(&json!([
-            {"model":"internal","displayName":"Hidden","hidden":true,"isDefault":false,"supportedReasoningEfforts":[]},
-            {"model":"sample","displayName":"Sample","hidden":false,"isDefault":true,
-             "supportedReasoningEfforts":[{"reasoningEffort":"low","description":"Quick"}]}
-        ])).unwrap();
-        assert_eq!(models.len(), 1);
-        assert_eq!(models[0].slug, "sample");
-        assert_eq!(models[0].supported_reasoning_levels[0].effort, "low");
-    }
-
-    #[test]
-    fn selections_apply_to_new_and_resumed_turns() {
-        for thread in [None, Some("thread-id")] {
-            let cmd = codex(Path::new("/tmp/tree"), thread, "sample", "high");
-            let args: Vec<_> = cmd
-                .get_args()
-                .map(|arg| arg.to_str().unwrap())
-                .take_while(|arg| *arg != "--")
-                .collect();
-            assert!(args.contains(&"--model=sample"));
-            assert!(args.contains(&"--effort=high"));
-        }
-    }
-
-    #[test]
-    fn resume_uses_the_explicit_thread_and_workspace_sandbox() {
-        let command = codex(Path::new("/tmp/tree"), Some("thread-id"), "", "");
-        let args: Vec<_> = command.get_args().collect();
-        assert_eq!(
-            args,
-            [
-                "-a",
-                "never",
-                "exec",
-                "--sandbox",
-                "workspace-write",
-                "--json",
-                "resume",
-                "--",
-                "thread-id",
-                "-"
-            ]
-        );
-        assert_eq!(command.get_current_dir(), Some(Path::new("/tmp/tree")));
-    }
-}
+mod tests;

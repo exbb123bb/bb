@@ -2,54 +2,11 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>bbui</title>
-    <link rel="stylesheet" href="style.css" />
-    <script defer src="app.js"></script>
   </head>
   <body>
-    <aside>
-      <header data-tauri-drag-region><button id="new" title="New worktree (⌘N)">＋</button></header>
-      <button id="inbox">Inbox</button>
-      <section id="repos"></section>
-      <footer><button id="add">＋ Add repository</button><button id="refresh" title="Refresh (⌘R)">↻</button></footer>
-    </aside>
-    <main>
-      <header data-tauri-drag-region>
-        <button id="back">‹ Conversation</button>
-        <div id="heading"></div>
-        <button id="rex">Open in Rex ↗</button><button id="toggle" title="Inspector (⌘I)"></button>
-      </header>
-      <section id="canvas"></section>
-      <form id="composer">
-        <textarea placeholder="Ask Codex to work on this branch…" rows="3" required></textarea>
-        <footer>
-          <select id="model" aria-label="Codex model" disabled>
-            <option value="">Default model</option>
-          </select>
-          <select id="effort" aria-label="Reasoning effort" disabled>
-            <option value="">Default effort</option>
-          </select>
-          <span>Workspace write</span>
-          <button id="submit" disabled class="primary" title="Send (⌘Enter)">Send ↑</button>
-        </footer>
-      </form>
-    </main>
-    <article>
-      <header data-tauri-drag-region>Inspector</header>
-      <nav></nav>
-      <section id="items"></section>
-    </article>
-    <dialog>
-      <form id="create">
-        <h2>New worktree</h2>
-        <label>Repository<select required></select></label
-        ><label>Branch<input required placeholder="feature/name" autocomplete="off" /></label>
-        <p>bb creates a checkout from main’s current HEAD and runs configured hooks.</p>
-        <footer>
-          <button type="button" id="cancel">Cancel</button><button class="primary">Create worktree</button>
-        </footer>
-      </form>
-    </dialog>
-    <button id="error" hidden></button>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

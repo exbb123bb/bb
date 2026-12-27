@@ -21,6 +21,9 @@ if [ "$(uname -s)" != Darwin ]; then
   exit 1
 fi
 
+npm --prefix web ci
+npm --prefix web run build
+
 if [ "$profile" = release ]; then
   cargo build --locked --target-dir target --release
 else

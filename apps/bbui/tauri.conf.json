@@ -3,9 +3,13 @@
   "productName": "bbui",
   "version": "0.1.0",
   "identifier": "dev.bb.bbui",
-  "build": { "frontendDist": "web" },
+  "build": {
+    "frontendDist": "web/dist",
+    "beforeDevCommand": "npm --prefix web run dev",
+    "devUrl": "http://127.0.0.1:5173",
+    "beforeBuildCommand": "npm --prefix web run build"
+  },
   "app": {
-    "withGlobalTauri": true,
     "macOSPrivateApi": true,
     "windows": [
       {

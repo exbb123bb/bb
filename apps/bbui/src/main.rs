@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 type Reply<T> = Result<T, String>;
 struct Desktop {
@@ -166,29 +166,71 @@ async fn models(state: State<'_, App>, path: String) -> Reply<Value> {
     state.check(&path)?;
     background(move || agent::models(path)).await
 }
+fn conversation_id(id: Option<&str>) -> &str {
+    id.filter(|id| !id.is_empty()).unwrap_or("default")
+}
+
 #[tauri::command]
-fn send(
-    state: State<App>,
+async fn send(
+    state: State<'_, App>,
     path: String,
+    conversation: Option<String>,
     prompt: String,
     model: String,
     effort: String,
+    mode: Option<String>,
 ) -> Reply<()> {
     state.check(&path)?;
-    state.agents.send(&path, prompt, &model, &effort)
-}
-#[tauri::command]
-fn stop(state: State<App>, path: String) -> Reply<()> {
-    state.agents.stop(&path)
-}
-fn preview(session: &Value) -> Option<&str> {
-    session["error"].as_str().or_else(|| {
-        let last = session["messages"].as_array()?.last()?;
-        if last["role"] != "assistant" {
-            return None;
-        }
-        last["text"].as_str()
+    let agents = state.agents.clone();
+    background(move || {
+        let steer = match mode.as_deref() {
+            None | Some("queue") => false,
+            Some("steer") => true,
+            _ => return Err("Unknown message delivery mode.".into()),
+        };
+        agents.send(
+            &path,
+            conversation_id(conversation.as_deref()),
+            agent::Submission {
+                prompt,
+                model,
+                effort,
+                steer,
+            },
+        )
     })
+    .await
+}
+
+#[tauri::command]
+async fn stop(state: State<'_, App>, path: String, conversation: Option<String>) -> Reply<()> {
+    state.check(&path)?;
+    let agents = state.agents.clone();
+    background(move || agents.stop(&path, conversation_id(conversation.as_deref()))).await
+}
+
+#[tauri::command]
+async fn new_conversation(state: State<'_, App>, path: String) -> Reply<String> {
+    state.check(&path)?;
+    let agents = state.agents.clone();
+    background(move || agents.create(&path)).await
+}
+
+#[tauri::command]
+async fn fork_conversation(
+    state: State<'_, App>,
+    path: String,
+    conversation: String,
+) -> Reply<String> {
+    state.check(&path)?;
+    let agents = state.agents.clone();
+    background(move || agents.fork(&path, &conversation)).await
+}
+
+#[tauri::command]
+fn remove_queued(state: State<App>, path: String, conversation: String, id: String) -> Reply<()> {
+    state.check(&path)?;
+    state.agents.remove_queued(&path, &conversation, &id)
 }
 
 #[tauri::command]
@@ -212,30 +254,39 @@ async fn reviews(state: State<'_, App>) -> Reply<Vec<Value>> {
 }
 
 #[tauri::command]
-async fn activity(state: State<'_, App>, selected: String) -> Reply<Value> {
+async fn activity(
+    state: State<'_, App>,
+    selected: String,
+    conversation: Option<String>,
+) -> Reply<Value> {
     let app = state.inner().clone();
     background(move || {
         let mut inbox = vec![];
         let mut running = vec![];
         let mut current = Value::Null;
+        let mut conversations = vec![];
         let paths = app.allowed.lock().unwrap().clone();
         for path in paths {
-            let session = app.agents.snapshot(&path);
-            if session["running"] == true {
+            let active = path == selected;
+            let data = app.agents.activity(&path, active, conversation.as_deref());
+            if data.running {
                 running.push(path.clone());
-            } else if let Some(text) = preview(&session) {
-                let excerpt: String = text.chars().take(180).collect();
-                inbox.push(
-                    json!({"path":path,"failed":session["error"].is_string(),"preview":excerpt}),
-                );
             }
-            if path == selected {
-                current = session;
+            inbox.extend(data.inbox);
+            if active {
+                conversations = data.conversations;
+                current = data.session;
             }
         }
-        inbox.sort_by_key(|i| (i["failed"] != true, i["path"].to_string()));
+        inbox.sort_by_key(|i| {
+            (
+                i["failed"] != true,
+                i["path"].to_string(),
+                i["conversation"].to_string(),
+            )
+        });
         running.sort();
-        Ok(json!({"session":current,"inbox":inbox,"running":running}))
+        Ok(json!({"session":current,"conversations":conversations,"inbox":inbox,"running":running}))
     })
     .await
 }
@@ -259,8 +310,11 @@ fn main() {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
                 Err(e) => return Err(e.into()),
             };
+            let handle = app.handle().clone();
             app.manage(Arc::new(Desktop {
-                agents: Agents::new(dir.clone()),
+                agents: Agents::new(dir.clone(), move |path| {
+                    let _ = handle.emit("chat-update", path);
+                }),
                 dir,
                 repos: Mutex::new(repos),
                 allowed: Mutex::default(),
@@ -268,8 +322,22 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            catalog, register, forget, create, inspect, diff, decide, rex, models, send, stop,
-            activity, reviews
+            catalog,
+            register,
+            forget,
+            create,
+            inspect,
+            diff,
+            decide,
+            rex,
+            models,
+            send,
+            stop,
+            activity,
+            reviews,
+            new_conversation,
+            fork_conversation,
+            remove_queued
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event
@@ -285,6 +353,9 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("Could not start bbui")
         .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                app.state::<App>().agents.shutdown();
+            }
             if let tauri::RunEvent::ExitRequested { api, .. } = event
                 && app.state::<App>().agents.running()
             {
@@ -300,16 +371,6 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn inbox_prioritizes_errors_and_omits_unanswered_prompts() {
-        let mut session = json!({"messages":[{"role":"user","text":"hello"}]});
-        assert_eq!(preview(&session), None);
-        session["messages"][0]["role"] = json!("assistant");
-        assert_eq!(preview(&session), Some("hello"));
-        session["error"] = json!("interrupted");
-        assert_eq!(preview(&session), Some("interrupted"));
-    }
-
     #[test]
     #[ignore = "requires an installed bb executable and git"]
     fn local_bb_checkout() {
@@ -348,7 +409,7 @@ mod tests {
             dir: dir.clone(),
             repos: Mutex::new(vec![repo.to_owned()]),
             allowed: Mutex::default(),
-            agents: Agents::new(dir.clone()),
+            agents: Agents::new(dir.clone(), |_| {}),
         };
         assert!(desktop.check(repo).is_err());
         assert_eq!(desktop.list()[0]["trees"][0]["dirty"], true);
