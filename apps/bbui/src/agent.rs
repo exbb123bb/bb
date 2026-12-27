@@ -854,6 +854,7 @@ fn item_message(item: &Value, completed: bool) -> Option<Message> {
     let field = |key: &str| item[key].as_str().unwrap_or_default();
     let text = match kind {
         "agentMessage" | "plan" => field("text").into(),
+        "reasoning" if completed => String::new(),
         "commandExecution" => field("command").into(),
         "fileChange" => item["changes"]
             .as_array()
@@ -872,6 +873,19 @@ fn item_message(item: &Value, completed: bool) -> Option<Message> {
         _ => return None,
     };
     let details = match kind {
+        // Display only the summary supplied by Codex. Some models omit it.
+        "reasoning" => {
+            let summary = item["summary"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            if summary.trim().is_empty() {
+                return None;
+            }
+            summary
+        }
         "commandExecution" => field("aggregatedOutput").into(),
         "mcpToolCall" => item["error"]["message"]
             .as_str()

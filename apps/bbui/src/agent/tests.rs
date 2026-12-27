@@ -176,3 +176,14 @@ fn configured_defaults_override_catalog_defaults_and_hidden_models_stay_hidden()
         "low"
     );
 }
+
+#[test]
+fn reasoning_shows_only_completed_public_summaries() {
+    let mut item = json!({"id":"r","type":"reasoning","content":["private"],"summary":[]});
+    assert!(item_message(&item, true).is_none());
+    item["summary"] = json!(["Examined the files.", "Checked the build."]);
+    assert!(item_message(&item, false).is_none());
+    let message = item_message(&item, true).unwrap();
+    assert_eq!(message.details, "Examined the files.\n\nChecked the build.");
+    assert!(!json!(message).to_string().contains("private"));
+}

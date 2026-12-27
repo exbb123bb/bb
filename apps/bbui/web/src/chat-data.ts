@@ -54,6 +54,7 @@ const toolNames: Record<string, string> = {
   collabAgentToolCall: "Subagent",
   subAgentActivity: "Subagent",
   plan: "Plan",
+  reasoning: "Reasoning summary",
 };
 
 export function convertMessage(message: ChatMessage, index: number): ThreadMessageLike {

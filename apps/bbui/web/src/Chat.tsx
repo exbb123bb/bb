@@ -14,7 +14,26 @@ import {
 import { StreamdownTextPrimitive } from "@assistant-ui/react-streamdown";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowDown, Check, Copy, GitBranch, GitFork, Plus, X } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Brain,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Cpu,
+  GitBranch,
+  GitFork,
+  ListEnd,
+  MessageSquare,
+  Plus,
+  ShieldCheck,
+  Square,
+  Terminal,
+  Users,
+  X,
+} from "lucide-react";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { convertMessage, effortName, resolveModel, type Activity, type ModelCatalog, type Session } from "./chat-data";
 import "./chat.css";
@@ -106,21 +125,30 @@ function ToolPart({ args, toolName, isError }: ToolCallMessagePartProps) {
   const statusLabel = status === "inProgress" ? "Running…" : status.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
   const label = String(args.label ?? "");
   const details = String(args.details ?? "");
+  const Icon = toolName === "Subagent" ? Users : toolName === "Reasoning summary" ? Brain : Terminal;
   const contents = (
     <>
+      <Icon aria-hidden />
       <span>{toolName}</span>
-      <span className="chat-tool-label">{label}</span>
-      <span className={isError ? "chat-error" : ""}>{statusLabel}</span>
+      <span className="cut text-foreground" title={label}>
+        {label}
+      </span>
+      {status === "completed" ? (
+        <Check className="text-(--green)" aria-label="Completed" />
+      ) : (
+        <span className={isError ? "chat-error" : ""}>{statusLabel}</span>
+      )}
+      {details && <ChevronRight className="transition-transform group-open:rotate-90" aria-hidden />}
     </>
   );
   return details ? (
-    <details className="chat-tool">
+    <details className="chat-tool group">
       <summary>{contents}</summary>
       <pre>{details}</pre>
     </details>
   ) : (
     <div className="chat-tool">
-      <div className="chat-tool-row">{contents}</div>
+      <div>{contents}</div>
     </div>
   );
 }
@@ -146,17 +174,14 @@ function Message() {
   const copied = useAuiState((s) => s.message.isCopied);
   return (
     <MessagePrimitive.Root className={`chat-message ${user ? "chat-user" : toolsOnly ? "chat-tool-message" : ""}`}>
-      {!toolsOnly && (
-        <div className="chat-author flex items-center justify-between h-6">
-          {user ? "You" : "Codex"}
-          <ActionBarPrimitive.Root autohide="not-last">
-            <ActionBarPrimitive.Copy aria-label="Copy message" title="Copy message">
-              {copied ? <Check /> : <Copy />}
-            </ActionBarPrimitive.Copy>
-          </ActionBarPrimitive.Root>
-        </div>
-      )}
       <MessagePrimitive.Parts components={user ? undefined : assistantParts} />
+      {!toolsOnly && (
+        <ActionBarPrimitive.Root className="chat-copy" autohide="not-last">
+          <ActionBarPrimitive.Copy aria-label="Copy message" title="Copy message">
+            {copied ? <Check /> : <Copy />}
+          </ActionBarPrimitive.Copy>
+        </ActionBarPrimitive.Root>
+      )}
     </MessagePrimitive.Root>
   );
 }
@@ -194,50 +219,63 @@ function useModelOptions({
   const modelName = catalog?.models.find((option) => option.slug === catalog.model)?.display_name || catalog?.model;
   const controls = (
     <>
-      <select
-        aria-label="Codex model"
-        value={selection.model}
-        disabled={!catalog}
-        onChange={(event) => {
-          const value = event.target.value;
-          const { effort } = resolveModel(catalog, value, savedEffort);
-          setModel(value);
-          setEffort(effort);
-          localStorage.setItem("model:" + path, value);
-          localStorage.setItem("effort:" + path, effort);
-        }}
-      >
-        <option value="">
-          {pending ? "Loading models…" : modelName ? `${modelName} (default)` : "Codex decides model"}
-        </option>
-        {catalog?.models.map((model) => (
-          <option key={model.slug} value={model.slug}>
-            {model.display_name}
-          </option>
-        ))}
-      </select>
-      <select
-        aria-label="Reasoning effort"
-        value={selection.effort}
-        disabled={!selection.levels.length}
-        onChange={(event) => {
-          setEffort(event.target.value);
-          localStorage.setItem("effort:" + path, event.target.value);
-        }}
-      >
-        <option value="">
+      <label className="chat-choice">
+        <Cpu aria-hidden />
+        <span className="truncate">
           {pending
-            ? "Loading effort…"
-            : selection.defaultEffort
-              ? `${effortName(selection.defaultEffort)} (default)`
-              : "Codex decides effort"}
-        </option>
-        {selection.levels.map((level) => (
-          <option key={level.effort} value={level.effort} title={level.description}>
-            {effortName(level.effort)}
+            ? "Loading…"
+            : catalog?.models.find((m) => m.slug === selection.model)?.display_name || modelName || "Default model"}
+        </span>
+        <ChevronDown aria-hidden />
+        <select
+          aria-label="Codex model"
+          value={selection.model}
+          disabled={!catalog}
+          onChange={(event) => {
+            const value = event.target.value;
+            const { effort } = resolveModel(catalog, value, savedEffort);
+            setModel(value);
+            setEffort(effort);
+            localStorage.setItem("model:" + path, value);
+            localStorage.setItem("effort:" + path, effort);
+          }}
+        >
+          <option value="">
+            {pending ? "Loading models…" : modelName ? `${modelName} (default)` : "Codex decides model"}
           </option>
-        ))}
-      </select>
+          {catalog?.models.map((model) => (
+            <option key={model.slug} value={model.slug}>
+              {model.display_name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="chat-choice">
+        <span>{effortName(selection.effort || selection.defaultEffort || "default")}</span>
+        <ChevronDown aria-hidden />
+        <select
+          aria-label="Reasoning effort"
+          value={selection.effort}
+          disabled={!selection.levels.length}
+          onChange={(event) => {
+            setEffort(event.target.value);
+            localStorage.setItem("effort:" + path, event.target.value);
+          }}
+        >
+          <option value="">
+            {pending
+              ? "Loading effort…"
+              : selection.defaultEffort
+                ? `${effortName(selection.defaultEffort)} (default)`
+                : "Codex decides effort"}
+          </option>
+          {selection.levels.map((level) => (
+            <option key={level.effort} value={level.effort} title={level.description}>
+              {effortName(level.effort)}
+            </option>
+          ))}
+        </select>
+      </label>
     </>
   );
   return {
@@ -360,7 +398,7 @@ function ChatThread({
     <AssistantRuntimeProvider runtime={runtime}>
       <ThreadPrimitive.Root className="flex min-h-0 min-w-0 flex-1 flex-col">
         <ThreadPrimitive.Viewport className="chat-viewport">
-          <div className="mx-auto flex min-h-full max-w-[760px] flex-col">
+          <div className="mx-auto flex min-h-full max-w-[760px] flex-col gap-4">
             {showWelcome && (
               <div className="empty flex-1">
                 <GitBranch aria-hidden />
@@ -404,8 +442,8 @@ function ChatThread({
           </ul>
           <ComposerPrimitive.Input
             aria-label="Message Codex"
-            placeholder="Ask Codex to work on this branch…"
-            minRows={3}
+            placeholder="Ask Codex anything…"
+            minRows={1}
             maxRows={10}
             submitMode="ctrlEnter"
             addAttachmentOnPaste={false}
@@ -413,28 +451,41 @@ function ChatThread({
           />
           <footer>
             {settings.controls}
-            <span className="text-muted-foreground text-sm">Workspace write</span>
+            <ShieldCheck className="text-muted-foreground" aria-label="Workspace write">
+              <title>Workspace write</title>
+            </ShieldCheck>
             <div className="ml-auto flex flex-wrap items-center gap-2">
               {running && (
                 <>
-                  <ComposerPrimitive.Cancel type="button" disabled={stopping} title="Stop Codex">
-                    Stop ■
-                  </ComposerPrimitive.Cancel>
-                  <select
-                    aria-label="When Codex is running"
-                    value={mode}
-                    onChange={(event) => setMode(event.target.value === "steer" ? "steer" : "queue")}
+                  <ComposerPrimitive.Cancel
+                    className="chat-stop"
+                    type="button"
+                    disabled={stopping}
+                    aria-label="Stop Codex"
+                    title="Stop Codex"
                   >
-                    <option value="queue">Queue next</option>
-                    <option value="steer">Steer now</option>
-                  </select>
+                    <Square fill="currentColor" />
+                  </ComposerPrimitive.Cancel>
+                  <label className="chat-choice">
+                    {mode === "queue" ? "Queue" : "Steer"}
+                    <ChevronDown aria-hidden />
+                    <select
+                      aria-label="When Codex is running"
+                      value={mode}
+                      onChange={(event) => setMode(event.target.value === "steer" ? "steer" : "queue")}
+                    >
+                      <option value="queue">Queue next</option>
+                      <option value="steer">Steer now</option>
+                    </select>
+                  </label>
                 </>
               )}
               <ComposerPrimitive.Send
-                className="primary"
+                className="chat-send"
+                aria-label={running ? (mode === "steer" ? "Steer" : "Queue") : "Send"}
                 title={running ? "Send (⌘Enter) · Steer (⇧⌘Enter)" : "Send (⌘Enter)"}
               >
-                {running ? (mode === "steer" ? "Steer ↑" : "Queue ↑") : "Send ↑"}
+                {running && mode === "queue" ? <ListEnd /> : <ArrowUp />}
               </ComposerPrimitive.Send>
             </div>
           </footer>
@@ -510,27 +561,34 @@ export default function Chat({
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" hidden={hidden}>
       <div className="chat-conversations">
-        <select
-          aria-label="Conversation"
-          value={conversation}
-          disabled={changing || sending}
-          onChange={(event) => setConversation(event.target.value)}
-        >
-          {!conversations.some((entry) => entry.id === conversation) && (
-            <option value={conversation}>Conversation</option>
-          )}
-          {conversation !== defaultConversation &&
-            drafts.current.get(defaultConversation) &&
-            !conversations.some((entry) => entry.id === defaultConversation) && (
-              <option value={defaultConversation}>Draft conversation</option>
+        <label className="chat-choice">
+          <MessageSquare aria-hidden />
+          <span className="truncate">
+            {conversations.find((entry) => entry.id === conversation)?.title || "New conversation"}
+          </span>
+          <ChevronDown aria-hidden />
+          <select
+            aria-label="Conversation"
+            value={conversation}
+            disabled={changing || sending}
+            onChange={(event) => setConversation(event.target.value)}
+          >
+            {!conversations.some((entry) => entry.id === conversation) && (
+              <option value={conversation}>Conversation</option>
             )}
-          {conversations.map((entry) => (
-            <option key={entry.id} value={entry.id}>
-              {entry.running ? "● " : ""}
-              {entry.title || "Conversation"}
-            </option>
-          ))}
-        </select>
+            {conversation !== defaultConversation &&
+              drafts.current.get(defaultConversation) &&
+              !conversations.some((entry) => entry.id === defaultConversation) && (
+                <option value={defaultConversation}>Draft conversation</option>
+              )}
+            {conversations.map((entry) => (
+              <option key={entry.id} value={entry.id}>
+                {entry.running ? "● " : ""}
+                {entry.title || "Conversation"}
+              </option>
+            ))}
+          </select>
+        </label>
         <button
           type="button"
           aria-label="New conversation"
@@ -539,6 +597,7 @@ export default function Chat({
           onClick={() => void addConversation(false)}
         >
           <Plus aria-hidden />
+          New chat
         </button>
         <button
           type="button"

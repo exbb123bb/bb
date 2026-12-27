@@ -56,6 +56,14 @@ const invoke = vi.fn((command: string, args: Record<string, unknown>) => {
             { role: "user", text: "Question" },
             {
               role: "tool",
+              type: "reasoning",
+              id: "summary",
+              text: "",
+              status: "completed",
+              details: "Compared available models.",
+            },
+            {
+              role: "tool",
               type: "collabAgentToolCall",
               id: "tool",
               text: "Explore",
@@ -141,7 +149,7 @@ test.each(["queue", "steer"])("can %s during a turn and remove pending messages"
   expect(invoke).toHaveBeenCalledWith("remove_queued", { path, conversation: "default", id: "pending" });
   fireEvent.change(screen.getByLabelText("When Codex is running"), { target: { value: mode } });
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "follow up" } });
-  fireEvent.click(screen.getByRole("button", { name: mode === "queue" ? /^Queue ↑/ : /^Steer ↑/ }));
+  fireEvent.click(screen.getByRole("button", { name: mode === "queue" ? /^Queue$/ : /^Steer$/ }));
   await waitFor(() =>
     expect(invoke).toHaveBeenCalledWith(
       "send",
@@ -211,4 +219,15 @@ test("assistant-ui copies the full reply or just a code block", async () => {
   await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("**First** response")));
   fireEvent.click(screen.getByRole("button", { name: "Copy Code" }));
   await waitFor(() => expect(writeText).toHaveBeenLastCalledWith("npm test\n"));
+});
+
+test("the transcript keeps summaries collapsed and omits repeated speaker headings", async () => {
+  render(<App />);
+  const summary = await screen.findByText("Reasoning summary");
+  expect(screen.queryByText("Codex")).toBeNull();
+  expect(screen.queryByText("You")).toBeNull();
+  const details = screen.getByText("Compared available models.").closest("details");
+  expect(details?.open).toBe(false);
+  fireEvent.click(summary);
+  expect(details?.open).toBe(true);
 });
