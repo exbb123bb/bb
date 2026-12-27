@@ -169,6 +169,36 @@ pub struct Context {
     pub diff_paths: Vec<String>,
 }
 
+#[derive(Default)]
+pub struct Overrides {
+    pub runner: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+#[derive(Default)]
+pub struct Filter {
+    pub open: bool,
+    pub reviewer: Option<String>,
+}
+
+pub struct Selection {
+    pub queued: bool,
+    pub all: bool,
+    pub ids: Vec<String>,
+}
+
+pub struct Choose {
+    pub selection: Selection,
+    pub reviewer: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenApp {
+    Rex,
+    Herdr,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,34 +270,4 @@ mod tests {
         let roundtrip: Agent = serde_json::from_value(json!(partial)).unwrap();
         assert_eq!(roundtrip, partial);
     }
-}
-
-#[derive(Default)]
-pub struct Overrides {
-    pub runner: Option<String>,
-    pub model: Option<String>,
-    pub effort: Option<String>,
-}
-
-#[derive(Default)]
-pub struct Filter {
-    pub open: bool,
-    pub reviewer: Option<String>,
-}
-
-pub struct Selection {
-    pub queued: bool,
-    pub all: bool,
-    pub ids: Vec<String>,
-}
-
-pub struct Choose {
-    pub selection: Selection,
-    pub reviewer: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OpenApp {
-    Rex,
-    Herdr,
 }
