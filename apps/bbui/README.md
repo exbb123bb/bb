@@ -1,6 +1,6 @@
 # bbui
 
-A worktree-focused macOS desktop client for [bb](../bb/README.md). Pick a branch, work with Codex, inspect a patch, then jump back to Rex when you want a shell.
+A worktree-focused macOS desktop client for [bb](../../README.md). Pick a branch, work with Codex, inspect a patch, then jump back to Rex when you want a shell.
 
 ## Build and open
 
@@ -11,7 +11,7 @@ apps/bbui/bundle.sh
 open apps/bbui/target/debug/bbui.app
 ```
 
-For an optimized local build use `apps/bbui/bundle.sh --release` and open `apps/bbui/target/release/bbui.app`. The script runs npm ci and builds the React frontend before compiling Rust. Both bundles use ad hoc signing. Node is only required at build time. Setup installs the CLI separately and leaves the desktop build opt-in. The app searches ~/.local/bin, Homebrew and the inherited PATH.
+For an optimized local build use `apps/bbui/bundle.sh --release` and open `apps/bbui/target/release/bbui.app`. The script runs npm ci and builds the React frontend before compiling Rust. Both bundles use ad hoc signing. Node is only required at build time. Install the bb CLI separately using the repository’s installation instructions. The app searches ~/.local/bin, Homebrew and the inherited PATH.
 
 ## Use
 

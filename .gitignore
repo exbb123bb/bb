@@ -18,3 +18,7 @@ CLAUDE.local.md
 .gemini/settings.local.json
 .gemini/settings.json
 .pi
+
+/apps/bbui/target/
+/apps/bbui/gen/
+/apps/bbui/web/dist/

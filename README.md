@@ -11,6 +11,8 @@ A fast, single-binary Rust CLI and terminal UI for Git worktrees, changes, Archi
 
 Worktrees, Files, Changes, and ADRs require only Git except for merging with a GitHub origin, which also requires an authenticated GitHub CLI (`gh`). AI reviews and fixes require at least one authenticated provider CLI (`claude`, `codex`, or `agy`).
 
+For the macOS desktop client, see [bbui](apps/bbui/README.md).
+
 ## Prerequisites
 
 - **Git**

@@ -3,7 +3,16 @@ import globals from "globals";
 
 export default [
   {
-    ignores: ["node_modules/", "target/", ".claude/", ".agents/", ".codex/"],
+    ignores: [
+      "node_modules/",
+      "target/",
+      "apps/bbui/target/",
+      "apps/bbui/gen/",
+      "apps/bbui/web/dist/",
+      ".claude/",
+      ".agents/",
+      ".codex/",
+    ],
   },
   js.configs.recommended,
   {
