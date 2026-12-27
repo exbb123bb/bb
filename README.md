@@ -62,7 +62,7 @@ bb keeps its state in the repository. Each worktree has a self-ignoring `.bb/` d
    bb ui
    ```
 
-2. Create a linked worktree from the CLI (or press **W** in the TUI):
+2. Create a linked worktree from the CLI (or press **W**, then **n** in the TUI):
 
    ```sh
    bb wt add feat/my-change
@@ -93,11 +93,11 @@ Run `bb ui` anywhere in a Git worktree with an interactive terminal. It reads lo
 
 The UI uses your terminal's default foreground and background, with accents from its ANSI palette. Active tabs and selected rows use reverse video.
 
-Click a tab or press **W** for Worktrees, **F** for Files, **C** for Changes, **R** for Review, or **S** for Settings.
+Changes opens by default. Click a tab or press **W** for Worktrees, **F** for Files, **C** for Changes, **R** for Review, or **S** for Settings.
 
 ### Worktrees
 
-Worktrees opens first as a single-repository dashboard using the Git and review state `bb` tracks (external automated check suites and external agent sessions are not yet tracked). Git rows load immediately (keeping unchecked local and remote branches separate from active checkouts) while per-worktree summaries stream in the background: ahead/behind sync counts, working-tree line stats or clean status, last activity, and review/finding state. Unavailable status or review data is surfaced explicitly rather than shown as clean or current, and late responses after a refresh or switch are discarded.
+Worktrees provides a single-repository dashboard using the Git and review state `bb` tracks (external automated check suites and external agent sessions are not yet tracked). Git rows load immediately (keeping unchecked local and remote branches separate from active checkouts) while per-worktree summaries stream in the background: ahead/behind sync counts, working-tree line stats or clean status, last activity, and review/finding state. Unavailable status or review data is surfaced explicitly rather than shown as clean or current, and late responses after a refresh or switch are discarded.
 
 Terminal width and height control which columns and detail fields are visible. When tall enough, a detail pane for the selected worktree shows its path, `HEAD`, includes/hook state, and predicted merge conflicts and blockers against the main branch (computed in an isolated temporary Git object directory without executing custom merge drivers or modifying the checkout, index, or repository objects); taller terminals add the latest commit, sync, changes, review breakdown, and activity. Click a checkout or highlight it and press **Enter** to open it in a terminal while keeping the Worktrees tab selected. Press **M** to preview a merge into the main branch (including the GitHub PR number when applicable) and confirm worktree removal, or **D** to remove it. In the removal confirmation, **X** forces removal of a verified dirty worktree (unavailable status blocks removal).
 

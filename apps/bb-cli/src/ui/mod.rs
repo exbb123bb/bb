@@ -268,7 +268,7 @@ pub async fn run(repo: String, follow_worktree: Option<std::path::PathBuf>) -> R
         full: true,
         ..Ui::default()
     };
-    ui.worktrees.open_async(&ui.active_repo);
+    ui.changes.open(&ui.active_repo)?;
     let mut frame = view::Frame::default();
     let mut screen = view::Screen::default();
     let mut animation_tick = Instant::now();
