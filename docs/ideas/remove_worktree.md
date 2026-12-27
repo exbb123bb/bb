@@ -1,1 +1,0 @@
-- remove worktrees from tui
