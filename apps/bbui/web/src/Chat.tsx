@@ -481,7 +481,7 @@ function ChatThread({
                 </>
               )}
               <ComposerPrimitive.Send
-                className="chat-send"
+                className="chat-send primary"
                 aria-label={running ? (mode === "steer" ? "Steer" : "Queue") : "Send"}
                 title={running ? "Send (⌘Enter) · Steer (⇧⌘Enter)" : "Send (⌘Enter)"}
               >

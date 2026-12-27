@@ -153,10 +153,6 @@
   border-radius: 50%;
   justify-content: center;
 }
-.chat-composer .chat-send {
-  background: var(--ink);
-  color: var(--paper);
-}
 .chat-send svg {
   stroke-width: 2.5;
   width: 18px;
