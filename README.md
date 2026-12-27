@@ -30,7 +30,8 @@ bb --version
 ```
 
 The script runs `cargo install --path apps/bb-cli --locked` from the checkout.
-Cargo installs `bb` to `~/.cargo/bin` by default.
+Cargo installs `bb` to `~/.cargo/bin` by default. This executable includes the
+terminal UI, which you launch with `bb ui`.
 
 To install directly from GitHub with Cargo:
 
@@ -328,5 +329,5 @@ are in the [bbui guide](apps/bb-ui/README.md).
 
 - [bb-cli](apps/bb-cli) builds the `bb` executable and owns argument parsing, command dispatch, text and JSON output, and exit codes.
 - [bb-core](crates/bb-core) provides shared operations for Git, worktrees, ADRs, changes, reviews, and jobs. It also owns storage, provider protocols, and terminal host adapters.
-- [bb-tui](apps/bb-tui) owns terminal rendering, input, and session state. The CLI runs it in process through `bb ui`.
+- [bb-tui](apps/bb-tui) is the Rust library for terminal rendering, input, and session state. `bb-cli` links it into the `bb` executable.
 - [bb-ui](apps/bb-ui) is the macOS desktop client. It invokes `bb` with `--json` for shared operations and has a separate Tauri build and lockfile.
