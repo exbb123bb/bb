@@ -105,7 +105,7 @@ impl Changes {
                 self.column = (self.column + 8).min(self.max_line_width());
             }
             K::Char(' ') if self.in_diff => self.toggle_pick(),
-            K::Char(key @ ('1' | '2' | '3')) => {
+            K::Char(key @ '1'..='3') => {
                 self.select_mode(repo, COMPARISONS[(key as u8 - b'1') as usize].0)?
             }
             K::Char('m') => {
