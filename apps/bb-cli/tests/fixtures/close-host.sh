@@ -19,7 +19,11 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-if [ "$1" = "whoami" ]; then exit 1; fi
+if [ "$1" = "whoami" ]; then
+  [ -n "$FAKE_ENDPOINT" ] || exit 1
+  printf '{"endpoint":"%s","principal":{"transport":"unix"}}\n' "$FAKE_ENDPOINT"
+  exit 0
+fi
 if [ "$tool" = "herdr-app" ] && [ "$1" = "ls" ]; then
   printf '{"spaces":[{"id":"local","machine":null,"folder":"%s"},{"id":"remote","machine":"remote-machine","folder":"%s"},{"id":"other","machine":null,"folder":"%s"}]}\n' "$FAKE_TARGET" "$FAKE_TARGET" "$FAKE_OTHER"
   exit 0

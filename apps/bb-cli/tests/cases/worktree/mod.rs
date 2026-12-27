@@ -815,6 +815,37 @@ fn remove_closes_only_the_verified_local_checkout_after_git_succeeds() {
     );
     fs::remove_file(&receipt).unwrap();
 
+    for (server, should_close) in [
+        ("", false),
+        ("unix:///other", false),
+        ("unix:///rex.sock", true),
+    ] {
+        let target = repo.dir().join("palette-checkout");
+        repo.git(["worktree", "add", "-b", "rex-branch", path_str(&target)]);
+        let result = remove(
+            &target,
+            &["--delete-branch"],
+            &[
+                ("REX_SESSION", ""),
+                ("REX_BLOCK", "stale"),
+                ("REX_SERVER", server),
+                ("FAKE_ENDPOINT", "unix:///rex.sock"),
+            ],
+        );
+        assert!(result.status.success(), "{result:?}");
+        if should_close {
+            assert_eq!(
+                invocations(&receipt),
+                [
+                    json!({"tool":"rex","args":["window","close","-s","repo-session","matched"],"checkoutExists":false})
+                ]
+            );
+            fs::remove_file(&receipt).unwrap();
+        } else {
+            assert!(!receipt.exists());
+        }
+    }
+
     let rex_tree = repo.dir().join("rex-checkout");
     repo.git(["worktree", "add", "-b", "rex-branch", path_str(&rex_tree)]);
     write(rex_tree.join("commit.txt"), "unmerged");

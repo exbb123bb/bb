@@ -39,7 +39,19 @@ pub fn current_block() -> Option<String> {
 }
 
 pub fn is_inside_rex() -> bool {
-    env::var("REX_SESSION").ok().is_some_and(|v| !v.is_empty()) || current_block().is_some()
+    if env::var("REX_SESSION").is_ok_and(|v| !v.is_empty()) {
+        return true;
+    }
+    let Some(identity) = probe_whoami() else {
+        return false;
+    };
+    match parse_whoami(&identity) {
+        Some(Some(_)) => true,
+        // Palette actions can inherit a stale REX_BLOCK. Only trust a blockless
+        // response from the local server explicitly named by the caller.
+        Some(None) => env::var("REX_SERVER").is_ok_and(|server| identity["endpoint"] == server),
+        None => false,
+    }
 }
 
 pub fn rex_output_no_autostart(args: &[&str]) -> Result<Vec<u8>> {
