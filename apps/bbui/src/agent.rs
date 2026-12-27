@@ -340,45 +340,96 @@ fn worktree(path: &str) -> Result<PathBuf, String> {
 }
 
 #[derive(Deserialize, Serialize)]
-pub struct Model {
+struct Model {
+    #[serde(rename(deserialize = "model"))]
     slug: String,
+    #[serde(rename(deserialize = "displayName"))]
     display_name: String,
-    visibility: String,
+    hidden: bool,
+    #[serde(rename(deserialize = "isDefault"))]
+    is_default: bool,
+    #[serde(rename(deserialize = "defaultReasoningEffort"))]
+    default_effort: Option<String>,
+    #[serde(rename(deserialize = "supportedReasoningEfforts"))]
     supported_reasoning_levels: Vec<Level>,
 }
 
 #[derive(Deserialize, Serialize)]
 struct Level {
+    #[serde(rename(deserialize = "reasoningEffort"))]
     effort: String,
     description: String,
 }
 
-fn visible_models(bytes: &[u8]) -> Result<Vec<Model>, String> {
-    #[derive(Deserialize)]
-    struct Catalog {
-        models: Vec<Model>,
-    }
-    let mut catalog: Catalog =
-        serde_json::from_slice(bytes).map_err(|e| format!("Invalid Codex model catalog: {e}"))?;
-    catalog.models.retain(|model| model.visibility == "list");
-    if catalog.models.is_empty() {
+fn visible_models(data: &Value) -> Result<Vec<Model>, String> {
+    let mut models: Vec<Model> = serde_json::from_value(data.clone())
+        .map_err(|e| format!("Invalid Codex model catalog: {e}"))?;
+    models.retain(|model| !model.hidden);
+    if models.is_empty() {
         return Err("Codex listed no available models.".into());
     }
-    Ok(catalog.models)
+    Ok(models)
 }
 
-pub fn models() -> Result<Vec<Model>, String> {
-    let output = Command::new("codex")
-        .args(["debug", "models"])
-        .output()
-        .map_err(|e| format!("Could not list Codex models: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "Could not list Codex models: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    visible_models(&output.stdout)
+fn choices(config: &Value, catalog: &Value) -> Result<Value, String> {
+    let models = visible_models(&catalog["data"])?;
+    let model = config["model"].as_str().or_else(|| {
+        models
+            .iter()
+            .find(|m| m.is_default)
+            .map(|m| m.slug.as_str())
+    });
+    Ok(json!({"models":models,"model":model,"effort":config["model_reasoning_effort"].as_str()}))
+}
+
+pub fn models(path: String) -> Result<Value, String> {
+    let mut child = Command::new("codex")
+        .arg("app-server")
+        .current_dir(&path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Could not start Codex: {e}"))?;
+    let mut input = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut request = |id: u32, method: &str, params: Value| -> Result<Value, String> {
+            writeln!(
+                input,
+                "{}",
+                json!({"id":id,"method":method,"params":params})
+            )
+            .map_err(|e| e.to_string())?;
+            for line in lines.by_ref() {
+                let mut reply: Value = serde_json::from_str(&line.map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+                if reply["id"] == id {
+                    if reply["result"].is_null() {
+                        return Err(format!("Codex {method} failed"));
+                    }
+                    return Ok(reply["result"].take());
+                }
+            }
+            Err("Codex closed before returning model settings.".into())
+        };
+        let mut load = || {
+            request(
+                1,
+                "initialize",
+                json!({"clientInfo":{"name":"bbui","version":env!("CARGO_PKG_VERSION")}}),
+            )?;
+            let config = request(2, "config/read", json!({"cwd":path}))?;
+            let catalog = request(3, "model/list", json!({}))?;
+            choices(&config["config"], &catalog)
+        };
+        let _ = tx.send(load());
+    });
+    let result = rx.recv_timeout(Duration::from_secs(8));
+    let _ = child.kill();
+    let _ = child.wait();
+    result.map_err(|_| "Could not load Codex settings in time.".to_string())?
 }
 
 fn codex(path: &Path, thread_id: Option<&str>, model: &str, effort: &str) -> Command {
@@ -520,12 +571,22 @@ mod tests {
     }
 
     #[test]
+    fn configured_defaults_override_catalog_defaults() {
+        let config = json!({"model":"custom","model_reasoning_effort":"medium"});
+        let catalog = json!({"data":[{"model":"sample","displayName":"Sample","isDefault":true,
+            "hidden":false,"defaultReasoningEffort":"low","supportedReasoningEfforts":[]}]});
+        let choices = choices(&config, &catalog).unwrap();
+        assert_eq!(choices["model"], "custom");
+        assert_eq!(choices["effort"], "medium");
+    }
+
+    #[test]
     fn catalog_excludes_hidden_models_and_keeps_model_specific_efforts() {
-        let models = visible_models(br#"{"models":[
-            {"slug":"internal","display_name":"Hidden","visibility":"hide","supported_reasoning_levels":[]},
-            {"slug":"sample","display_name":"Sample","visibility":"list",
-             "supported_reasoning_levels":[{"effort":"low","description":"Quick"}]}
-        ]}"#).unwrap();
+        let models = visible_models(&json!([
+            {"model":"internal","displayName":"Hidden","hidden":true,"isDefault":false,"supportedReasoningEfforts":[]},
+            {"model":"sample","displayName":"Sample","hidden":false,"isDefault":true,
+             "supportedReasoningEfforts":[{"reasoningEffort":"low","description":"Quick"}]}
+        ])).unwrap();
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].slug, "sample");
         assert_eq!(models[0].supported_reasoning_levels[0].effort, "low");

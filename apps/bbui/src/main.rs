@@ -162,8 +162,9 @@ async fn rex(state: State<'_, App>, path: String) -> Reply<()> {
     background(move || workspace::open(&path)).await
 }
 #[tauri::command]
-async fn models() -> Reply<Vec<agent::Model>> {
-    background(agent::models).await
+async fn models(state: State<'_, App>, path: String) -> Reply<Value> {
+    state.check(&path)?;
+    background(move || agent::models(path)).await
 }
 #[tauri::command]
 fn send(

@@ -66,31 +66,22 @@ let groups = [],
 const drafts = new Map();
 const model = $("#model"),
   effort = $("#effort");
-let models = [];
+let defaults = null;
+const effortName = (value) => (value === "xhigh" ? "Extra high" : value[0].toUpperCase() + value.slice(1));
 function updateEfforts(value) {
-  const chosen = models.find((m) => m.slug === model.value);
-  const levels = chosen
-    ? chosen.supported_reasoning_levels
-    : models[0].supported_reasoning_levels.filter((level) =>
-        models.every((m) => m.supported_reasoning_levels.some((l) => l.effort === level.effort)),
-      );
-  effort.replaceChildren(new Option("Default effort", ""));
+  const chosen = defaults.models.find((m) => m.slug === (model.value || defaults.model));
+  const levels = chosen?.supported_reasoning_levels || [];
+  const configured = defaults.effort;
+  const fallback = !chosen || levels.some((level) => level.effort === configured) ? configured : chosen.default_effort;
+  effort.dataset.default = fallback || "";
+  effort.replaceChildren(new Option(fallback ? effortName(fallback) + " (default)" : "Codex decides effort", ""));
   for (const level of levels) {
-    const option = new Option(
-      level.effort === "xhigh" ? "Extra high" : level.effort[0].toUpperCase() + level.effort.slice(1),
-      level.effort,
-    );
+    const option = new Option(effortName(level.effort), level.effort);
     option.title = level.description;
     effort.add(option);
   }
   if (levels.some((level) => level.effort === value)) effort.value = value;
   effort.disabled = !levels.length;
-}
-function restoreChoices() {
-  if (!models.length) return;
-  const saved = localStorage.getItem("model:" + selected) || "";
-  model.value = models.some((m) => m.slug === saved) ? saved : "";
-  updateEfforts(saved === model.value ? localStorage.getItem("effort:" + selected) : "");
 }
 model.onchange = () => {
   updateEfforts(effort.value);
@@ -98,11 +89,33 @@ model.onchange = () => {
   localStorage.setItem("effort:" + selected, effort.value);
 };
 effort.onchange = () => localStorage.setItem("effort:" + selected, effort.value);
-async function loadModels() {
-  models = await invoke("models");
-  for (const m of models) model.add(new Option(m.display_name, m.slug));
-  model.disabled = false;
-  restoreChoices();
+let modelRequest = 0;
+async function loadModels(path) {
+  const request = ++modelRequest;
+  defaults = null;
+  model.disabled = effort.disabled = $("#submit").disabled = true;
+  model.replaceChildren(new Option("Loading models…", ""));
+  effort.replaceChildren(new Option("Loading effort…", ""));
+  effort.dataset.default = "";
+  try {
+    const result = await invoke("models", { path });
+    if (request !== modelRequest) return;
+    defaults = result;
+    const name = result.models.find((m) => m.slug === result.model)?.display_name || result.model;
+    model.replaceChildren(new Option(name ? name + " (default)" : "Codex decides model", ""));
+    for (const m of result.models) model.add(new Option(m.display_name, m.slug));
+    const saved = localStorage.getItem("model:" + path) || "";
+    model.value = result.models.some((m) => m.slug === saved) ? saved : "";
+    model.disabled = false;
+    updateEfforts(saved === model.value ? localStorage.getItem("effort:" + path) : "");
+  } catch (error) {
+    if (request !== modelRequest) return;
+    model.replaceChildren(new Option("Codex decides model", ""));
+    effort.replaceChildren(new Option("Codex decides effort", ""));
+    fail(error);
+  } finally {
+    if (request === modelRequest) $("#submit").disabled = false;
+  }
 }
 const trees = () => groups.flatMap((g) => g.trees);
 const current = () => trees().find((t) => t.path === selected);
@@ -331,7 +344,7 @@ async function inspect() {
 async function select(path) {
   drafts.set(selected, editor.value);
   localStorage.selected = selected = path;
-  restoreChoices();
+  if (path) loadModels(path);
   editor.value = drafts.get(path) || "";
   view = "chat";
   file = "";
@@ -342,8 +355,8 @@ async function select(path) {
   inspector();
   await Promise.all([poll(), inspect()]);
 }
-async function refresh() {
-  if (refreshing) return refreshing.then(refresh);
+async function refresh(reloadModels = false) {
+  if (refreshing) return refreshing.then(() => refresh(reloadModels));
   let done;
   refreshing = new Promise((resolve) => {
     done = resolve;
@@ -353,6 +366,7 @@ async function refresh() {
     reviews = [];
     if (!current()) await select(trees()[0]?.path || "");
     else {
+      if (!defaults || reloadModels) loadModels(selected);
       layout();
       await Promise.all([poll(), inspect()]);
       if (view === "inbox") await loadReviews();
@@ -397,7 +411,12 @@ $("#composer").onsubmit = async (e) => {
   try {
     if (session?.running) await invoke("stop", { path });
     else {
-      await invoke("send", { path, prompt, model: model.value, effort: effort.value });
+      await invoke("send", {
+        path,
+        prompt,
+        model: model.value || defaults?.model || "",
+        effort: effort.value || effort.dataset.default || "",
+      });
       drafts.delete(path);
       if (path === selected && editor.value === prompt) editor.value = "";
     }
@@ -405,7 +424,7 @@ $("#composer").onsubmit = async (e) => {
   } catch (err) {
     fail(err);
   } finally {
-    $("#submit").disabled = false;
+    if (path === selected) $("#submit").disabled = false;
   }
 };
 $("#toggle").append(icon("panel"));
@@ -414,7 +433,7 @@ click($("#toggle"), () => {
   layout();
 });
 click($("#add"), add);
-click($("#refresh"), refresh);
+click($("#refresh"), () => refresh(true));
 click($("#new"), () => newTree());
 click($("#cancel"), () => dialog.close());
 click($("#error"), () => {
@@ -453,11 +472,6 @@ document.addEventListener("keydown", (e) => {
   }
 });
 layout();
-loadModels()
-  .catch(fail)
-  .finally(() => {
-    $("#submit").disabled = false;
-  });
 refresh().catch(fail);
 setInterval(() => poll().catch(fail), 1200);
 window.addEventListener("focus", () => refresh().catch(fail));
