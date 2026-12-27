@@ -2,7 +2,7 @@
 status: proposed
 date: 2026-12-27
 scope:
-  - apps/bbui/web/**
+  - apps/bb-ui/web/**
 tags: []
 author: agent:codex
 supersedes: []

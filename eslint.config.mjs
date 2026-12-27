@@ -6,9 +6,9 @@ export default [
     ignores: [
       "node_modules/",
       "target/",
-      "apps/bbui/target/",
-      "apps/bbui/gen/",
-      "apps/bbui/web/dist/",
+      "apps/bb-ui/target/",
+      "apps/bb-ui/gen/",
+      "apps/bb-ui/web/dist/",
       ".claude/",
       ".agents/",
       ".codex/",

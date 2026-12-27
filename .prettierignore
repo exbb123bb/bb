@@ -5,6 +5,6 @@ Cargo.lock
 *.md
 LICENSE
 
-apps/bbui/target/
-apps/bbui/gen/
-apps/bbui/web/dist/
+apps/bb-ui/target/
+apps/bb-ui/gen/
+apps/bb-ui/web/dist/

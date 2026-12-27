@@ -2,7 +2,7 @@
 status: proposed
 date: 2026-12-26
 scope:
-  - src/worktree/conflicts.rs
+  - crates/bb-core/src/worktree/conflicts.rs
 tags: [bb, worktree]
 author: agent:antigravity
 supersedes: []

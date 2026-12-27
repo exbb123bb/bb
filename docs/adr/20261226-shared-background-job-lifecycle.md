@@ -2,10 +2,10 @@
 status: proposed
 date: 2026-12-26
 scope:
-  - src/jobs.rs
-  - src/store/jobs.rs
-  - src/store/migrations.rs
-  - src/store/v4.sql
+  - crates/bb-core/src/jobs.rs
+  - crates/bb-core/src/store/jobs.rs
+  - crates/bb-core/src/store/migrations.rs
+  - crates/bb-core/src/store/v4.sql
 tags: [bb, jobs, storage]
 author: agent:antigravity
 supersedes: []
@@ -19,7 +19,7 @@ Background work in `bb` (reviews, checks, fixes and agent sessions) needs consis
 
 ## Decision
 
-Introduce a shared background job model in `src/jobs.rs` and SQLite schema v4 (`background_jobs` and `background_job_events`, migrating and dropping `review_jobs`). Track `queued -> running -> succeeded | failed | cancelled | timed-out` states (allowing `queued` jobs to transition directly to a terminal state when skipped, cancelled, failed or expired before starting), opaque `JobId` and `LeaseToken` identifiers, lifecycle timestamps, ordered progress events, and optional `LogRef` paths.
+Introduce a shared background job model in `crates/bb-core/src/jobs.rs` and SQLite schema v4 (`background_jobs` and `background_job_events`, migrating and dropping `review_jobs`). Track `queued -> running -> succeeded | failed | cancelled | timed-out` states (allowing `queued` jobs to transition directly to a terminal state when skipped, cancelled, failed or expired before starting), opaque `JobId` and `LeaseToken` identifiers, lifecycle timestamps, ordered progress events, and optional `LogRef` paths.
 
 Enforce single active slot ownership per `(kind, scope_key, target_key)` with a partial unique index (`WHERE owns_slot = 1`) and a table `CHECK` constraint requiring that only open, uncancelled jobs may own a slot (`owns_slot = 0 OR (state IN ('queued', 'running') AND cancel_requested_at IS NULL)`). Requesting cancellation sets `cancel_requested_at` and releases `owns_slot` immediately so replacements can start without waiting for the old worker to exit, while keeping `state` open until the worker confirms cancellation (`cancel_confirmed_at` and `state = 'cancelled'`) or stale recovery settles an abandoned expired request.
 

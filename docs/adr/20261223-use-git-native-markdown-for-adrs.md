@@ -2,7 +2,7 @@
 status: accepted
 date: 2026-12-23
 scope:
-  - src/adr/**
+  - crates/bb-core/src/adr/**
 tags: [bb, adr]
 author: agent:antigravity
 supersedes: []
