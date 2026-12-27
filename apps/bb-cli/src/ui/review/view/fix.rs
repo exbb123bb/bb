@@ -5,16 +5,8 @@ pub(super) fn draw(f: &mut Frame, ui: &mut Ui) -> &'static str {
     let mut hint = "j/k move · Enter select";
     let rows = items(&ui.review.preview["findings"]);
     let eligible = crate::fix::queued(rows).len();
-    let hidden = rows
-        .iter()
-        .filter(|r| {
-            r["mark"] == "queued"
-                && !ui.review.filter.is_empty()
-                && r["reviewer"] != ui.review.filter
-        })
-        .count();
     let mut text = format!(
-        "Fix · {} · {eligible} eligible · {hidden} hidden by filter\n{}\n",
+        "Fix · {} · {eligible} eligible\n{}\n",
         s(&ui.review.preview["mode"]),
         profile(&ui.review.profile)
     );

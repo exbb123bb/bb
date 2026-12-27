@@ -1,13 +1,11 @@
 use super::*;
-use super::{actions::HeaderActions, detail};
+
 pub(super) fn draw(f: &mut Frame, ui: &mut Ui) {
     let w = f.w;
     let h = f.h;
-    let actions = HeaderActions::new(ui);
 
     f.surface(Plain);
     f.fill(0, 0, w, Plain);
-    actions.draw(f, 0, 2, w.saturating_sub(1));
 
     let warning = coverage::banner(ui);
     let rule_y = if let Some(msg) = &warning {
@@ -37,8 +35,17 @@ pub(super) fn draw(f: &mut Frame, ui: &mut Ui) {
         1
     };
 
+    let rule_y = actions::reviewers(f, ui, rule_y);
     let top = rule_y + 1;
     let footer = h - 2;
+    if ui.review.rows.is_empty() {
+        f.rule_h(0, rule_y, w);
+        f.dx = 0;
+        f.dy = top;
+        detail::draw(f, ui, footer);
+        draw_footer(f, ui, footer, false, 0);
+        return;
+    }
     let wide = w >= 88;
     let lw = if wide { w * 38 / 100 } else { w };
     let height = if wide {
@@ -70,7 +77,11 @@ pub(super) fn draw(f: &mut Frame, ui: &mut Ui) {
         top,
         list_width.saturating_sub(hx + 1),
         heading,
-        if ui.review.detail { MUTED } else { BLUE },
+        if ui.review.detail || ui.review.reviewers {
+            MUTED
+        } else {
+            BLUE
+        },
         None,
     );
     f.bold(false);
@@ -84,19 +95,6 @@ pub(super) fn draw(f: &mut Frame, ui: &mut Ui) {
         MUTED,
         None,
     );
-    hx += count_str.width();
-    if !ui.review.filter.is_empty() {
-        let filter_str = format!(" · {}", ui.review.filter);
-        f.line_ellipsis(
-            hx,
-            top,
-            list_width.saturating_sub(hx + 1),
-            &filter_str,
-            BLUE,
-            None,
-        );
-    }
-
     let breather = usize::from(height >= 7);
     let list_start = top + 1 + breather;
     let avail = (top + height).saturating_sub(list_start);
@@ -121,19 +119,6 @@ pub(super) fn draw(f: &mut Frame, ui: &mut Ui) {
         .len()
         > 1;
 
-    if ui.review.rows.is_empty() && !wide && list_start < top + height {
-        f.dim(true);
-        f.line(
-            2,
-            list_start,
-            list_width.saturating_sub(3),
-            "No findings",
-            MUTED,
-            None,
-        );
-        f.dim(false);
-    }
-
     for (i, r) in ui.review.rows.iter().enumerate().skip(start).take(n) {
         let active = i == ui.review.index;
         let y = list_start + (i - start) * step;
@@ -144,7 +129,13 @@ pub(super) fn draw(f: &mut Frame, ui: &mut Ui) {
         let row_lines = step.min(2).min((top + height).saturating_sub(y));
         for row_y in y..y + row_lines {
             f.fill(0, row_y, list_width, Plain);
-            f.row_indicator(0, row_y, active, !ui.review.detail, Some(Hit::Row(i)));
+            f.row_indicator(
+                0,
+                row_y,
+                active,
+                !ui.review.detail && !ui.review.reviewers,
+                Some(Hit::Row(i)),
+            );
             f.add_hit(1, list_width, row_y, Hit::Row(i));
         }
 
@@ -217,7 +208,10 @@ pub(super) fn draw(f: &mut Frame, ui: &mut Ui) {
     }
     detail::draw(f, ui, footer);
 
-    // Bottom divider + single compact footer bar.
+    draw_footer(f, ui, footer, wide, list_width);
+}
+fn draw_footer(f: &mut Frame, ui: &Ui, footer: usize, wide: bool, list_width: usize) {
+    let (w, h) = (f.w, f.h);
     f.rule_h(0, footer, w);
     if wide {
         f.border(list_width, footer, "┴", false);
@@ -238,17 +232,43 @@ pub(super) fn draw(f: &mut Frame, ui: &mut Ui) {
             fx += 2;
         }
     }
-    let footer_keys: &[(char, &str)] = &[
-        ('f', "Queue"),
-        ('d', "Dismiss"),
-        ('D', "Delete"),
-        ('n', "Note"),
-        ('e', "Diff"),
-        ('c', "Clear"),
-        ('a', "Queue all"),
-        ('u', "Refresh"),
-        ('q', "Quit"),
-    ];
+    let footer_keys: &[(char, &str)] = if ui.review.reviewers {
+        &[
+            (' ', "Toggle"),
+            (
+                '\n',
+                if ui.jobs().get(ui.review.cursor).is_some_and(|j| j.running) {
+                    "Cancel"
+                } else {
+                    "Run one"
+                },
+            ),
+            ('A', "Toggle all"),
+            ('r', "Run selected"),
+            ('?', "More"),
+        ]
+    } else if ui.review.rows.is_empty() {
+        &[('b', "Reviewers"), ('r', "Run selected"), ('?', "More")]
+    } else if ui.review.detail {
+        &[
+            ('j', "Down"),
+            ('k', "Up"),
+            ('f', "Queue"),
+            ('d', "Dismiss"),
+            ('n', "Note"),
+            ('e', "Diff"),
+            ('?', "More"),
+        ]
+    } else {
+        &[
+            ('f', "Queue"),
+            ('d', "Dismiss"),
+            ('n', "Note"),
+            ('e', "Diff"),
+            ('v', "Fix queued"),
+            ('?', "More"),
+        ]
+    };
     for &(key, label) in footer_keys {
         if let Some(next_x) = f.key_hint((fx, h - 1), max_fx, key, label, MUTED) {
             fx = next_x + 2;
@@ -256,7 +276,13 @@ pub(super) fn draw(f: &mut Frame, ui: &mut Ui) {
             break;
         }
     }
-    let focus_label = if ui.review.detail { "List" } else { "Detail" };
+    let focus_label = if ui.review.reviewers {
+        "Findings"
+    } else if ui.review.detail {
+        "Reviewers"
+    } else {
+        "Detail"
+    };
     let focus_w = 3 + 1 + focus_label.width();
     if fx + focus_w + 2 <= max_fx {
         let tx = max_fx.saturating_sub(focus_w);

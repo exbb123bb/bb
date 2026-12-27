@@ -92,7 +92,7 @@ fn location(r: &Value) -> String {
     )
 }
 
-fn job_row(r: Job<'_>) -> (String, Option<(String, crossterm::style::Color)>) {
+fn job_row(r: Job<'_>) -> (String, &'static str, crossterm::style::Color) {
     let (state, color) = if r.running {
         (r.phase, BLUE)
     } else if r.failure.is_some() {
@@ -112,12 +112,9 @@ fn job_row(r: Job<'_>) -> (String, Option<(String, crossterm::style::Color)>) {
         "Run"
     };
     let failure = r.failure.unwrap_or_default();
-    let left = if failure.is_empty() {
-        format!("{} · {} · {state}", r.mode.as_str(), r.name)
-    } else {
-        format!("{} · {} · {state}  {failure}", r.mode.as_str(), r.name)
-    };
-    (left, Some((action.into(), color)))
+    let name = r.name.strip_prefix("reviewer-").unwrap_or(r.name);
+    let left = format!("{name} · {state}  {failure}");
+    (left, action, color)
 }
 
 pub(in crate::ui) fn draw_panel(f: &mut Frame, ui: &mut Ui) -> &'static str {
@@ -147,12 +144,7 @@ pub(in crate::ui) fn draw_panel(f: &mut Frame, ui: &mut Ui) -> &'static str {
                 );
             }
             Panel::Modes => {
-                let heading = if ui.review.filter.is_empty() {
-                    "Run all · choose comparison".to_owned()
-                } else {
-                    format!("Re-run {} · choose comparison", ui.review.filter)
-                };
-                f.dialog_title(&heading, BLUE);
+                f.dialog_title("Run selected · choose comparison", BLUE);
                 let labels = ["Branch", "Last commit", "Uncommitted"];
                 f.menu(
                     ui.review.pos,
@@ -167,15 +159,8 @@ pub(in crate::ui) fn draw_panel(f: &mut Frame, ui: &mut Ui) -> &'static str {
                 );
                 hint = "Enter run · Esc cancel";
             }
-            Panel::Filter | Panel::Queues => {
-                f.dialog_title(
-                    if ui.review.panel == Panel::Filter {
-                        "Filter all comparisons"
-                    } else {
-                        "Choose a queue to preview"
-                    },
-                    BLUE,
-                );
+            Panel::Queues => {
+                f.dialog_title("Choose a queue to preview", BLUE);
                 f.menu(
                     ui.review.pos,
                     ui.review
@@ -193,30 +178,6 @@ pub(in crate::ui) fn draw_panel(f: &mut Frame, ui: &mut Ui) -> &'static str {
                         })
                         .collect(),
                 );
-            }
-            Panel::Jobs => {
-                f.dialog_title(
-                    &format!(
-                        "Jobs · Review {} · Fix {}",
-                        profile(&ui.snapshot.profiles.review),
-                        profile(&ui.snapshot.profiles.fix)
-                    ),
-                    BLUE,
-                );
-                let rows: Vec<_> = ui.jobs().into_iter().map(job_row).collect();
-                if rows.is_empty() {
-                    f.empty_state(
-                        (2, 3),
-                        (f.w.saturating_sub(4), f.h.saturating_sub(5)),
-                        "No reviewers installed",
-                        "Add a .md file with `ai-review: reviewer` to .claude/agents/, .codex/agents/, or .agents/agents/",
-                        MUTED,
-                    );
-                    hint = "Esc back";
-                } else {
-                    f.menu(ui.review.pos, rows);
-                    hint = "Enter run/cancel · failures retain results";
-                }
             }
             Panel::Preview | Panel::Receipt => hint = fix::draw(f, ui),
             Panel::Coverage => hint = coverage::draw(f, ui),

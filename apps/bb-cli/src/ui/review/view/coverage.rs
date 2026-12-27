@@ -80,25 +80,13 @@ pub(super) fn summarize(ui: &Ui) -> CoverageSummary {
 pub(super) fn banner(ui: &Ui) -> Option<String> {
     let summary = summarize(ui);
     let untracked = summary.untracked_files.len();
-    let excluded = if ui.review.filter.is_empty() {
-        summary.excluded_all.len()
-    } else {
-        summary
-            .reviewer_exclusions
-            .get(&ui.review.filter)
-            .map_or(0, BTreeMap::len)
-    };
+    let excluded = summary.excluded_all.len();
     match (untracked, excluded) {
         (0, 0) => None,
         (u, 0) => Some(format!("{u} untracked {} outside this review", noun(u))),
-        (0, e) if ui.review.filter.is_empty() => Some(format!(
+        (0, e) => Some(format!(
             "{e} tracked {} excluded by reviewer globs",
             noun(e)
-        )),
-        (0, e) => Some(format!(
-            "{e} tracked {} excluded by {} globs",
-            noun(e),
-            ui.review.filter
         )),
         (u, e) => Some(format!(
             "{u} untracked outside review · {e} excluded by globs"
@@ -529,18 +517,6 @@ mod tests {
             banner(&ui).as_deref(),
             Some("3 tracked files excluded by reviewer globs")
         );
-        ui.review.filter = "a".into();
-        assert_eq!(
-            banner(&ui).as_deref(),
-            Some("3 tracked files excluded by a globs")
-        );
-        ui.review.filter = "b".into();
-        assert_eq!(
-            banner(&ui).as_deref(),
-            Some("1 tracked file excluded by b globs")
-        );
-
-        ui.review.filter.clear();
         ui.review.panel = Panel::Coverage;
         let text = crate::ui::view::render(&mut ui, 100, 32).render_text();
         assert!(text.contains("shared.md (branch, uncommitted)"));
@@ -590,10 +566,7 @@ mod tests {
         })));
 
         assert_eq!(banner(&ui), None);
-        ui.review.filter = "a".into();
-        assert_eq!(
-            banner(&ui).as_deref(),
-            Some("1 tracked file excluded by a globs")
-        );
+        ui.review.excluded.insert("a".into());
+        assert_eq!(banner(&ui), None);
     }
 }

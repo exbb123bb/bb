@@ -143,13 +143,16 @@ Discard requires **Y** to confirm. Discarding an individual untracked file delet
 | Key | Action |
 | --- | --- |
 | `?`, `Enter`, `Esc` | Open Actions, activate a choice, go back |
-| `j`/`k`, arrows, `Tab` | Move through findings or scroll details, switch focus |
-| `V` | Filter the combined findings list by reviewer |
-| `r`, `J` | Choose a comparison to run all applicable reviewers (or re-run the filtered reviewer). In Jobs, `Enter` runs or cancels one reviewer |
+| `j`/`k`, arrows, `Tab` | Move or scroll within a pane. Tab cycles through Reviewers, Findings and Detail |
+| `b`, `B` | Focus Reviewers or expand/collapse the pane |
+| `m` | Cycle the comparison shown in Reviewers |
+| `Space`, `A` | Toggle one reviewer or all in the pane. Click a checkbox to toggle it |
+| `Enter` in Reviewers | Run the highlighted reviewer (even if current), or cancel its active run |
+| `r` | Choose a comparison and run checked reviewers, skipping current or running ones |
 | `w` | Open the Review coverage panel (untracked files outside working-tree reviews and files excluded by reviewer `ignore-paths` globs) |
 | `f`, `d`, `c` | Toggle queued, toggle dismissed, clear the decision |
 | `D` | Delete the selected finding |
-| `a` | Queue undecided, available findings across all comparisons matching the filter |
+| `a` | Queue undecided, available findings across all comparisons |
 | `n` | Edit a note (`Enter` adds a line, `Esc` saves, `Ctrl-G` discards) |
 | `e`, `Enter` | Toggle a file diff excerpt around the selected finding |
 | `v`, `h`, `Y` | Preview a fix queue, select the terminal host, launch the fix |
@@ -158,7 +161,7 @@ Discard requires **Y** to confirm. Discarding an individual untracked file delet
 
 If no reviewers are installed yet, the Review tab shows the discovery paths and a minimal reviewer example.
 
-Fix previews include hidden reviewers and exclude unavailable paths. Review the destination before pressing **Y**. Optional terminal host integrations (Rex and Herdr) can launch fixes in a split or background terminal; when unavailable, the preview shows a manual command for the same worktree.
+Reviewer selections are remembered per worktree during the session. They leave findings and fix queues unchanged. Fix previews exclude unavailable paths. Review the destination before pressing **Y**. Optional terminal host integrations (Rex and Herdr) can launch fixes in a split or background terminal; when unavailable, the preview shows a manual command for the same worktree.
 
 ### Settings
 

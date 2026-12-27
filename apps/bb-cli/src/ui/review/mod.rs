@@ -15,9 +15,9 @@ enum Panel {
     #[default]
     List,
     Actions,
-    Jobs,
+
     Modes,
-    Filter,
+
     Queues,
     Preview,
     Receipt,
@@ -26,9 +26,13 @@ enum Panel {
 
 #[derive(Default)]
 pub(super) struct Review {
+    spinner: usize,
+    reviewers: bool,
+    collapsed: bool,
+    cursor: usize,
     rows: Vec<Finding>,
     mode: usize,
-    filter: String,
+    excluded: std::collections::HashSet<String>,
     index: usize,
     detail: bool,
     offset: usize,
@@ -51,21 +55,39 @@ pub(super) struct Review {
 
 const ACTIONS: &[(char, &str)] = &[
     ('p', "Previous worktree"),
-    ('r', "Run all / re-run filtered"),
-    ('V', "Reviewer filter"),
-    ('J', "Jobs · run or cancel"),
+    ('b', "Focus reviewers"),
+    ('B', "Expand / collapse reviewers"),
+    ('m', "Next comparison"),
+    ('r', "Run selected"),
     ('w', "Coverage warnings"),
     ('f', "Toggle queue"),
     ('d', "Toggle dismissed"),
     ('c', "Clear decision"),
     ('D', "Delete finding"),
-    ('a', "Queue visible"),
+    ('a', "Queue all"),
     ('n', "Edit note"),
     ('e', "Toggle file diff"),
     ('v', "Fix queued…"),
     ('u', "Refresh"),
     ('q', "Quit"),
 ];
+
+const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+impl Ui {
+    pub(super) fn animate_review(&mut self) -> bool {
+        if self.tab != Tab::Review
+            || !self.review.is_list()
+            || !items(&self.snap()["reviewers"])
+                .iter()
+                .any(|r| r["running"] == true)
+        {
+            return false;
+        }
+        self.review.spinner = (self.review.spinner + 1) % SPINNER.len();
+        true
+    }
+}
 
 impl Review {
     pub(super) fn invalidate_diff(&mut self) {
@@ -101,7 +123,7 @@ impl Ui {
             key,
             NavState {
                 mode: self.review.mode,
-                filter: self.review.filter.clone(),
+                excluded: self.review.excluded.clone(),
                 finding,
                 offset: self.review.offset,
                 detail: self.review.detail,
@@ -120,7 +142,7 @@ impl Ui {
     pub(super) fn accept(&mut self, data: Snapshot) -> bool {
         if let Some(nav) = self.pending_restore.take() {
             self.review.mode = nav.mode.min(MODES.len().saturating_sub(1));
-            self.review.filter = nav.filter;
+            self.review.excluded = nav.excluded;
             self.review.offset = nav.offset;
             self.review.detail = nav.detail;
             self.review.index = 0;
@@ -146,7 +168,9 @@ impl Ui {
             } else {
                 0
             };
-            self.review.filter.clear();
+            self.review.excluded.clear();
+            self.review.cursor = 0;
+            self.review.reviewers = false;
             self.review.index = 0;
             self.review.offset = 0;
             self.review.excerpt = None;
@@ -164,9 +188,6 @@ impl Ui {
         for m in MODES {
             let snap = data.comparison(m);
             for r in items(&snap["findings"]) {
-                if !self.review.filter.is_empty() && r["reviewer"] != self.review.filter {
-                    continue;
-                }
                 rows.push(Finding::new(m, &snap["scope"], r.clone()));
             }
         }
@@ -188,6 +209,7 @@ impl Ui {
             self.review.excerpt = None;
         }
         self.review.rows = rows;
+        self.review.cursor = self.review.cursor.min(self.jobs().len().saturating_sub(1));
 
         self.review.pos = self.review.pos.min(self.review_count().saturating_sub(1));
     }
@@ -203,43 +225,34 @@ impl Ui {
     }
 
     fn jobs(&self) -> Vec<Job<'_>> {
-        let mut jobs = Vec::new();
-        for mode in MODES {
-            let comparison = self.snapshot.comparison(mode);
-            if !comparison["error"].is_string() {
-                jobs.extend(
-                    items(&comparison["reviewers"])
-                        .iter()
-                        .map(|row| Job::new(mode, row)),
-                );
-            }
+        let comparison = self.snap();
+        if comparison["error"].is_string() {
+            return vec![];
         }
-        jobs.sort_by_key(|job| {
-            if job.running {
-                0
-            } else if job.failure.is_some() {
-                1
-            } else if job.ran {
-                2
-            } else {
-                3
-            }
-        });
-        jobs
+        items(&comparison["reviewers"])
+            .iter()
+            .map(|row| Job::new(MODES[self.review.mode], row))
+            .collect()
     }
     fn review_count(&self) -> usize {
         match self.review.panel {
             Panel::List => self.review.rows.len(),
-            Panel::Jobs => self.jobs().len(),
+
             Panel::Actions => ACTIONS.len(),
             Panel::Modes => MODES.len(),
-            Panel::Filter | Panel::Queues => self.review.choices.len(),
+            Panel::Queues => self.review.choices.len(),
             Panel::Preview | Panel::Receipt | Panel::Coverage => usize::MAX,
         }
     }
     fn move_by(&mut self, delta: isize) {
         let n = self.review_count();
-        if self.review.panel == Panel::List && self.review.detail {
+        if self.review.panel == Panel::List && self.review.reviewers {
+            self.review.cursor = self
+                .review
+                .cursor
+                .saturating_add_signed(delta)
+                .min(self.jobs().len().saturating_sub(1));
+        } else if self.review.panel == Panel::List && self.review.detail {
             self.review.offset = self.review.offset.saturating_add_signed(delta);
         } else if self.review.panel == Panel::List {
             self.select(
@@ -340,7 +353,7 @@ fn excerpt_key(snap: &Value, row: &Value) -> String {
 mod tests {
     use super::*;
     #[test]
-    fn selection_is_scoped_and_filters_never_limit_the_fix_queue() {
+    fn selection_is_scoped_and_reviewer_choices_never_limit_the_fix_queue() {
         let mut ui = Ui::default();
         let mut state = json!({
             "branchName":"feature",
@@ -358,9 +371,9 @@ mod tests {
         assert_eq!(ui.review.rows[0].severity, "critical");
         ui.select(1);
         state["branch"]["findings"][0]["severity"] = json!("critical");
-        ui.review.filter = "one".into();
+        ui.review.excluded.insert("one".into());
         ui.accept(Snapshot::fixture(state));
-        assert_eq!(ui.review.rows.len(), 2);
+        assert_eq!(ui.review.rows.len(), 4);
         assert_eq!(ui.row().unwrap().identity(), ("b", "one/x"));
         assert_eq!(ui.queued_modes(), [Mode::Branch, Mode::Uncommitted]);
         assert_eq!(
@@ -408,7 +421,7 @@ mod tests {
     }
 
     #[test]
-    fn accept_branch_change_resets_mode_filter_offset_excerpt_and_panel_only_on_review_tab() {
+    fn accept_branch_change_resets_mode_selection_offset_excerpt_and_panel_only_on_review_tab() {
         let mut ui = Ui {
             tab: Tab::Review,
             ..Ui::default()
@@ -418,10 +431,10 @@ mod tests {
             "branchName": "main",
             "branch": {"scope": "s1", "findings": []}
         })));
-        ui.review.filter = "alpha".into();
+        ui.review.excluded.insert("alpha".into());
         ui.review.offset = 9;
         ui.review.excerpt = Some(("k".into(), "diff".into()));
-        ui.review.panel = Panel::Jobs;
+        ui.review.panel = Panel::Actions;
 
         // Branch change with null Branch scope selects mode 2 and resets panel on Tab::Review.
         assert!(ui.accept(Snapshot::fixture(json!({
@@ -430,25 +443,25 @@ mod tests {
             "branch": {"scope": null, "findings": []}
         }))));
         assert_eq!(ui.review.mode, 2);
-        assert!(ui.review.filter.is_empty());
+        assert!(ui.review.excluded.is_empty());
         assert_eq!(ui.review.offset, 0);
         assert!(ui.review.excerpt.is_none());
         assert!(ui.review.panel == Panel::List);
 
         // When not on Tab::Review, branch change preserves review.panel.
         ui.tab = Tab::Changes;
-        ui.review.panel = Panel::Jobs;
+        ui.review.panel = Panel::Actions;
         assert!(ui.accept(Snapshot::fixture(json!({
             "repo": "/r",
             "branchName": "feat",
             "branch": {"scope": "s2", "findings": []}
         }))));
         assert_eq!(ui.review.mode, 0);
-        assert!(ui.review.panel == Panel::Jobs);
+        assert!(ui.review.panel == Panel::Actions);
     }
 
     #[test]
-    fn jobs_excludes_errored_comparisons_and_sorts_by_status_priority() {
+    fn jobs_excludes_errored_comparisons_and_keeps_stable_order() {
         let mut ui = Ui::default();
         ui.accept(Snapshot::fixture(json!({
             "branchName": "feat",
@@ -470,7 +483,7 @@ mod tests {
         })));
 
         let names: Vec<_> = ui.jobs().into_iter().map(|j| j.name).collect();
-        assert_eq!(names, ["active", "failed", "done", "idle"]);
+        assert_eq!(names, ["idle", "done", "failed", "active"]);
     }
 
     #[test]
