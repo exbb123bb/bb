@@ -6,12 +6,18 @@ pub(super) fn reviewers(f: &mut Frame, ui: &Ui, top: usize) -> usize {
         .iter()
         .filter(|j| !ui.review.excluded.contains(j.name))
         .count();
+    let spinner = SPINNER[ui.review.spinner];
+    let running = jobs.iter().filter(|j| j.running).count();
+    let mut heading = format!("Reviewers {selected}/{}", jobs.len());
+    if running > 0 {
+        heading.push_str(&format!("  {spinner} {running} running"));
+    }
     let focus = ui.review.reviewers;
     let color = if focus { BLUE } else { MUTED };
     f.key_hint((2, 0), f.w, '?', "Actions", MUTED);
     let mut x = 13;
     for (key, label) in [
-        ('b', format!("Reviewers {selected}/{}", jobs.len())),
+        ('b', heading),
         ('m', MODES[ui.review.mode].as_str().into()),
         ('r', "Run selected".into()),
         (
@@ -42,16 +48,28 @@ pub(super) fn reviewers(f: &mut Frame, ui: &Ui, top: usize) -> usize {
         } else {
             "[✓]"
         };
+        let running = j.running;
         let (label, action, tint) = job_row(j);
+        let label = if running {
+            format!("{spinner} {label}")
+        } else {
+            label
+        };
         f.row_indicator(0, y, active, focus, None);
-        f.bold(active);
+        f.bold(active || running);
         f.line(2, y, 3, check, color, None);
         f.line_ellipsis(
             6,
             y,
             f.w.saturating_sub(17),
             &label,
-            if active { TEXT } else { MUTED },
+            if running {
+                BLUE
+            } else if active {
+                TEXT
+            } else {
+                MUTED
+            },
             None,
         );
         f.bold(false);

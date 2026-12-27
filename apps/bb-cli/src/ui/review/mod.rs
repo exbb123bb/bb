@@ -26,6 +26,7 @@ enum Panel {
 
 #[derive(Default)]
 pub(super) struct Review {
+    spinner: usize,
     reviewers: bool,
     collapsed: bool,
     cursor: usize,
@@ -70,6 +71,23 @@ const ACTIONS: &[(char, &str)] = &[
     ('u', "Refresh"),
     ('q', "Quit"),
 ];
+
+const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+impl Ui {
+    pub(super) fn animate_review(&mut self) -> bool {
+        if self.tab != Tab::Review
+            || !self.review.is_list()
+            || !items(&self.snap()["reviewers"])
+                .iter()
+                .any(|r| r["running"] == true)
+        {
+            return false;
+        }
+        self.review.spinner = (self.review.spinner + 1) % SPINNER.len();
+        true
+    }
+}
 
 impl Review {
     pub(super) fn invalidate_diff(&mut self) {

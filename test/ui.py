@@ -838,7 +838,10 @@ def detached_review_and_delete():
     start()
     open_review()
     send("bj")
-    expect("one · Reviewing")
+    expect("1 running", screen_pattern=r"[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] one · Reviewing")
+    first = re.search(r"(.) one · Reviewing", vterm_text()).group(1)
+    # The active row advances without any input or review status change.
+    expect(screen_pattern=rf"(?!{first})[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] one · Reviewing")
     send("\r")
     expect("Cancelled")
     assert not state()["jobs"]

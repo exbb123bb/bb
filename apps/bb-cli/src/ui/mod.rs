@@ -271,6 +271,7 @@ pub async fn run(repo: String, follow_worktree: Option<std::path::PathBuf>) -> R
     ui.worktrees.open_async(&ui.active_repo);
     let mut frame = view::Frame::default();
     let mut screen = view::Screen::default();
+    let mut animation_tick = Instant::now();
     let mut dirty = true;
     let mut busy = false;
     let mut next = Instant::now();
@@ -301,6 +302,10 @@ pub async fn run(repo: String, follow_worktree: Option<std::path::PathBuf>) -> R
         dirty |= ui.settings.poll(ui.tab == Tab::Settings);
         dirty |= ui.worktrees.poll(ui.tab == Tab::Worktrees, &ui.active_repo);
         dirty |= ui.poll_review();
+        if animation_tick.elapsed() >= Duration::from_millis(100) {
+            dirty |= ui.animate_review();
+            animation_tick = Instant::now();
+        }
         dirty |= match ui.tab {
             Tab::Changes => ui.changes.poll(),
             Tab::Files => ui.files.poll(),
