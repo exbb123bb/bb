@@ -12,7 +12,7 @@ fn fixture() -> Repo {
 }
 
 #[test]
-fn lifecycle_and_status_cascade_do_not_open_sqlite() {
+fn lifecycle_and_status_cascade_leave_review_state_untouched() {
     let repo = fixture();
     let init = repo.bb(["adr", "init"]);
     assert_eq!(init["dir"], "docs/adr");
@@ -91,7 +91,7 @@ fn lifecycle_and_status_cascade_do_not_open_sqlite() {
         repo.fail(["adr", "show", "cache"]).1["code"],
         "ambiguous_adr_id"
     );
-    assert!(!repo.db.exists());
+    assert!(!repo.settings.exists());
 }
 
 #[test]

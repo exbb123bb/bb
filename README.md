@@ -16,7 +16,7 @@ For the macOS desktop client, see [bbui](apps/bb-ui/README.md).
 ## Prerequisites
 
 - **Git**
-- **Rust toolchain** (edition 2024) and a **C compiler** (for bundled SQLite) to build from source
+- **Rust toolchain** (edition 2024) to build from source
 - **Optional**: at least one of `claude`, `codex`, or `agy` on `PATH` for AI reviews and fixes
 - **Optional**: a Nerd Font in your terminal for Seti file icons in the Files tab
 
@@ -50,7 +50,7 @@ Every push to `main` builds archives for Apple Silicon Macs, ARM64 Linux, and x8
 
 For these releases, the workflow adds its run number to the patch version in `Cargo.toml`. The resulting version appears in `bb --version`, the release tag, and the archive names. Reruns reuse the same version. Failed runs, tag pushes, and manual runs can leave gaps in the sequence. The workflow applies the version in the build checkout and tags the original commit on `main`.
 
-State (reviews, findings, usage, and UI preferences) is stored per machine in `~/.local/state/bb/reviews.sqlite` (override with `BB_DB`). Schema migrations advance SQLite `user_version` forward-only (currently v4) and older `bb` binaries reject newer versions: let active reviews finish before upgrading (opening the database with v4 interrupts in-flight v3 reviews so they must be rerun), and back up the configured database with SQLite's `.backup` command (for example `sqlite3 ~/.local/state/bb/reviews.sqlite ".backup reviews.sqlite.bak"`) so WAL state is captured if you may need to roll back. `bb worktree` and `bb adr` operate directly on Git and the filesystem without touching SQLite.
+bb keeps its state in the repository. Each worktree has a self-ignoring `.bb/` directory. **Removing the worktree removes its findings, notes and usage.** See [Storage](#storage) for the file layout and upgrade behavior.
 
 ## Quick start
 
@@ -116,7 +116,7 @@ Moving through the tree previews each highlighted file immediately. Press **Ente
 | `y`, right-click | Copy the current line or selection via OSC 52 |
 | `u`, `q` | Refresh, quit |
 
-Icon preference, tree width, and expanded folders per worktree are saved beside the review database. The viewer skips symlinks, binary files, and files over 1,000,000 bytes or 20,000 lines. Paths must be valid UTF-8.
+Icon preference, tree width, and expanded folders per worktree are saved in `.bb/files.json`. The viewer skips symlinks, binary files, and files over 1,000,000 bytes or 20,000 lines. Paths must be valid UTF-8.
 
 ### Changes
 
@@ -156,11 +156,11 @@ Discard requires **Y** to confirm. Discarding an individual untracked file delet
 
 If no reviewers are installed yet, the Review tab shows the discovery paths and a minimal reviewer example.
 
-Fix previews include hidden reviewers and exclude unavailable paths. Review the destination before pressing **Y**. Optional terminal host integrations (Rex and Herdr) can launch fixes in a split or background terminal; when unavailable, the preview shows a manual command for the same worktree and database environment.
+Fix previews include hidden reviewers and exclude unavailable paths. Review the destination before pressing **Y**. Optional terminal host integrations (Rex and Herdr) can launch fixes in a split or background terminal; when unavailable, the preview shows a manual command for the same worktree.
 
 ### Settings
 
-Press **S** or click Settings to edit the saved review and fix profiles (runner, model, and effort). These apply across worktrees and can also be edited with `bb config`.
+Press **S** or click Settings to edit the saved review and fix profiles (runner, model, and effort). These apply across worktrees of this repository and can also be edited with `bb config`.
 
 Below the profiles, **Usage** displays current Codex, Claude, and AGY quota windows (percent used and reset countdowns) using each provider CLI's existing login. Providers without usable quotas are hidden.
 
@@ -189,7 +189,7 @@ bb worktree hook install | enable | disable
 
 Every `bb worktree` subcommand supports `--json` and returns machine-readable error codes (`dirty_worktree`, `locked_worktree`, `destination_exists`, `ambiguous_remote`, etc.) on actionable failures. New worktrees default to `~/.worktrees/<repo>/<branch>` (replacing `/` with `-`), start from the main checkout's `HEAD`, and copy missing gitignored files matching `.worktreeinclude` without overwriting existing files or symlinks.
 
-`bb worktree conflicts` checks worktree pairs for overlapping tracked changes and structural rename/path conflicts, simulating merges with `git merge-tree --write-tree`. Each checkout is compared as one isolated snapshot using the working-tree contents of tracked paths (including staged additions) via temporary indexes and temporary Git objects, leaving every checkout, real index, and real object database untouched. Definitive results are cached per repository by both snapshots, merge base(s), and effective merge configuration under `~/.local/state/bb/worktree-conflicts/` (bypassed when external `merge.*.driver` drivers are configured); pairs involving the selected worktree are compared first, untracked files are excluded from simulation with non-ignored untracked paths listed separately, and missing history or unsupported merge simulations are reported as `unknown`.
+`bb worktree conflicts` checks worktree pairs for overlapping tracked changes and structural rename/path conflicts, simulating merges with `git merge-tree --write-tree`. Each checkout is compared as one isolated snapshot using the working-tree contents of tracked paths (including staged additions) via temporary indexes and temporary Git objects, leaving every checkout, real index, and real object database untouched. Definitive results are cached per repository by both snapshots, merge base(s), and effective merge configuration under `.git/bb-worktree-conflicts.json` (bypassed when external `merge.*.driver` drivers are configured); pairs involving the selected worktree are compared first, untracked files are excluded from simulation with non-ignored untracked paths listed separately, and missing history or unsupported merge simulations are reported as `unknown`.
 
 `bb worktree merge` targets the main branch (`origin/HEAD`, `main`, or `master`). Start with a clean linked worktree and a clean main checkout.
 
@@ -295,7 +295,7 @@ bb config set review --runner codex --model default --effort low
 bb config set fix --runner claude --model opus --effort high
 ```
 
-Configuration works outside Git. Changing provider resets omitted model and effort; changing model resets omitted effort. Pass `default` to clear either override. Resolution order: command flags → `BB_RUNNER` / `BB_FIX_RUNNER` → saved settings → first available of `claude`, `codex`, and `agy`.
+Run `bb config set` inside the repository. Outside Git, `bb config get` shows defaults. Changing provider resets omitted model and effort; changing model resets omitted effort. Pass `default` to clear either override. Resolution order: command flags → `BB_RUNNER` / `BB_FIX_RUNNER` → saved settings → first available of `claude`, `codex`, and `agy`.
 
 ## Machine clients
 
@@ -305,7 +305,21 @@ For an existing session, call `bb fix claim REVIEWER/ID@REVISION --json`, delive
 
 ## Storage
 
-The [schema](crates/bb-core/src/store/schema.sql) uses strict tables, foreign keys, and WAL on local storage. A comparison belongs to a repository path, branch, and mode. Each reviewer keeps one successful result. Usage accumulates per attempt and status selects only the most recent batch. Scope and revision tokens are opaque.
+Git discovers worktrees, including checkouts created outside bb. `bb wt list --json` includes an optional `id` on each initialized worktree. Listing never initializes a checkout. `bb wt add` creates a UUID in `.bb/worktree-id` when possible. Other checkouts get one on their first local state write. Removing and recreating the same checkout gives it a new ID.
+
+| Location | Contents |
+| --- | --- |
+| `.bb/.gitignore` | Ignores the entire directory. bb excludes it from worktree includes. |
+| `.bb/<scope>/state.json` | Latest results per reviewer, active jobs and claims, failures, usage and the list of current documents |
+| `.bb/<scope>/<digest>.md` | One finding with JSON frontmatter, review text, suggestion and notes |
+| `.bb/files.json` | File viewer preferences for this checkout |
+| Main checkout's `.bb/shared/settings.json` | Repository profiles and short-lived terminal launch confirmations |
+| Common Git directory's `bb-worktree-conflicts.json` | Cached conflict simulations for this repository |
+
+Use the opaque scope from `bb status --json` to locate a comparison by checkout path, branch and mode. Read Markdown directly and use `bb findings update` or the UI for edits. bb verifies document hashes and rejects manual changes. Writers lock the directory, check ownership and revisions, write new documents and atomically replace the manifest. Cancelled or failed reviews keep the last successful findings. Finished jobs leave no event history. Usage accumulates per attempt and status selects only the latest batch.
+
+**Upgrading from SQLite** — Finish active work with the old binary first. bb starts fresh and leaves the old database and backups untouched. It ignores `BB_DB`. Reapply saved profiles with `bb config set` in each repository. Provider credentials and reviewer definitions continue to use their existing locations.
+
 
 ## Development
 

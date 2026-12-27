@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use regex::Regex;
-use rusqlite::Connection;
+
 use serde_json::{Value, json};
 
 use crate::common::{BB, Repo, output, parse, review_fixture, stdout, write};
@@ -73,8 +73,28 @@ impl Review {
         self.bb(&["findings", "update", key, "--mark", mark]);
     }
 
-    fn db(&self) -> Connection {
-        Connection::open(&self.repo.db).unwrap()
+    fn manifest(&self) -> Option<std::path::PathBuf> {
+        fs::read_dir(self.repo.path.join(".bb"))
+            .ok()?
+            .flatten()
+            .map(|e| e.path().join("state.json"))
+            .find(|p| p.exists())
+    }
+    fn state(&self) -> Value {
+        self.manifest()
+            .map(|p| serde_json::from_slice(&fs::read(p).unwrap()).unwrap())
+            .unwrap_or_default()
+    }
+    fn change_state(&self, edit: impl FnOnce(&mut Value)) {
+        let lock = fs::File::open(self.repo.path.join(".bb")).unwrap();
+        lock.lock().unwrap();
+        let mut state = self.state();
+        edit(&mut state);
+        fs::write(
+            self.manifest().unwrap(),
+            serde_json::to_vec(&state).unwrap(),
+        )
+        .unwrap();
     }
 }
 
@@ -697,13 +717,7 @@ fn profiles_work_outside_git_and_resolve_runner_overrides() {
     let initial = parse(&stdout(f.cmd(&["config", "get"]).current_dir(&f.repo.home)));
     let default = json!({"runner":"claude","model":"","effort":""});
     assert_eq!(initial, json!({"review":default,"fix":default}));
-    assert_eq!(
-        f.db()
-            .query_row("SELECT count(*) FROM profiles", [], |row| row
-                .get::<_, i64>(0))
-            .unwrap(),
-        0
-    );
+    assert!(!f.repo.settings.exists());
     f.bb(&[
         "config",
         "set",
@@ -789,145 +803,26 @@ fn profiles_work_outside_git_and_resolve_runner_overrides() {
         "unexpected argument",
     );
     assert_eq!(f.bb(&["config", "get", "review"])["effort"], "");
-    f.set("BB_DB", f.repo.home.join("other.sqlite"));
-    assert_eq!(f.bb(&["config", "get", "review"])["runner"], "claude");
-}
-
-fn backup_path(f: &Review) -> std::path::PathBuf {
-    f.repo.db.with_extension("sqlite.bak")
-}
-
-fn create_legacy_db(f: &Review, scope: &str, state: &Value, profiles: &Value) {
-    let db = f.db();
-    db.execute_batch(
-        "CREATE TABLE reviews(scope TEXT PRIMARY KEY,data TEXT NOT NULL);
-        CREATE TABLE settings(id INTEGER PRIMARY KEY,data TEXT NOT NULL);",
-    )
-    .unwrap();
-    db.execute(
-        "INSERT INTO reviews VALUES(?,?)",
-        [scope, &state.to_string()],
-    )
-    .unwrap();
-    db.execute("INSERT INTO settings VALUES(1,?)", [profiles.to_string()])
-        .unwrap();
+    let outside = parse(&stdout(
+        f.cmd(&["config", "get", "review"])
+            .current_dir(&f.repo.home),
+    ));
+    assert_eq!(outside["runner"], "claude");
 }
 
 #[test]
-fn legacy_migration_backs_up_original_preserves_profiles_and_resets_reviews_once() {
-    let f = Review::new();
-    let scope = json!({"repo":f.repo.path,"branch":"main","mode":"uncommitted"}).to_string();
-    let preferences = json!({"review":{"runner":"codex","model":"review-example","effort":"high"},
-        "fix":{"runner":"claude","model":"fix-example","effort":"low"}});
-    let state = json!({"results":{"one":{"hash":"legacy","items":[{"id":"abcdef12","title":"Old finding"}]}},
-        "jobs":{"two":{"id":"old-job"}},"usage":[{"batch":"old-batch"}]});
-    create_legacy_db(&f, &scope, &state, &preferences);
-    assert_eq!(f.bb(&["config", "get"]), preferences);
-    let backup_path = backup_path(&f);
-    let backup =
-        Connection::open_with_flags(&backup_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .unwrap();
-    let old_state: String = backup
-        .query_row("SELECT data FROM reviews WHERE scope=?", [&scope], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    let old_profiles: String = backup
-        .query_row("SELECT data FROM settings WHERE id=1", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(parse(&old_state), state);
-    assert_eq!(parse(&old_profiles), preferences);
-    drop(backup);
-    let original = fs::read(&backup_path).unwrap();
-
-    let migrated = f.bb(&["findings", "list"]);
-    assert_ne!(migrated["scope"], scope);
-    assert_eq!(migrated["findings"], json!([]));
-    assert_eq!(migrated["usage"], json!([]));
-    assert!(
-        migrated["reviewers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|r| r["running"] == false && r["ran"] == false)
-    );
-    let db = f.db();
-    assert_eq!(
-        db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
-        4
-    );
-    assert_eq!(
-        db.query_row(
-            "SELECT count(*) FROM sqlite_schema WHERE name='settings'",
-            [],
-            |r| r.get::<_, i64>(0)
-        )
-        .unwrap(),
-        0
-    );
-    assert_eq!(
-        db.query_row("SELECT runner FROM profiles WHERE role='review'", [], |r| r
-            .get::<_, String>(0))
-            .unwrap(),
-        preferences["review"]["runner"]
-    );
-    drop(db);
-    let reviewed = f.seed(&["one"]);
-    assert_eq!(reviewed["findings"].as_array().unwrap().len(), 1);
-    assert_eq!(f.findings(), reviewed["findings"]);
-    assert_eq!(f.bb(&["config", "get"]), preferences);
-    assert_eq!(fs::read(&backup_path).unwrap(), original);
-}
-
-#[test]
-fn legacy_migration_leaves_original_database_intact_if_backup_conflicts() {
-    let f = Review::new();
-    create_legacy_db(&f, "original", &json!({}), &json!({}));
-    let backup = backup_path(&f);
-    write(&backup, "previous backup");
-    f.fail(&["config", "get"], "Cannot save backup");
-    assert_eq!(fs::read_to_string(backup).unwrap(), "previous backup");
-    let db = Connection::open_with_flags(&f.repo.db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .unwrap();
-    assert_eq!(
-        db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
-        0
-    );
-    assert_eq!(
-        db.query_row("SELECT scope FROM reviews", [], |r| r.get::<_, String>(0))
-            .unwrap(),
-        "original"
-    );
-}
-
-#[test]
-fn v1_store_preserves_findings_and_replaces_job_failures_only_on_new_run() {
+fn failed_review_preserves_findings_and_retry_clears_failure() {
     let mut f = Review::new();
     let saved = f.seed(&["one"]);
-    let db = f.db();
-    db.execute_batch("DROP TABLE ui_launches; DROP TABLE review_failures; PRAGMA user_version=1")
-        .unwrap();
     assert_eq!(f.findings(), saved["findings"]);
     f.set("FAIL", "distinct");
     let failed = data(f.fail(&["review", "run", "one", "--force"], "one failed"));
     assert_eq!(failed["errors"], json!(["One: codex exit 3: one failed"]));
-    assert_eq!(
-        db.query_row("SELECT reviewer FROM review_failures", [], |r| r
-            .get::<_, String>(0))
-            .unwrap(),
-        "one"
-    );
+    assert!(f.state()["failures"]["one"].is_string());
     assert_eq!(f.findings(), saved["findings"]);
     f.vars.remove("FAIL");
     f.bb(&["review", "run", "one", "--force"]);
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM review_failures", [], |r| r
-            .get::<_, i64>(0))
-            .unwrap(),
-        0
-    );
+    assert_eq!(f.state()["failures"], json!({}));
 }
 
 #[test]
@@ -1208,4 +1103,72 @@ fn review_coverage_excludes_untracked_and_ignored_content_and_changes_after_stag
     assert_eq!(coverage["untrackedFiles"], json!([]));
     assert_eq!(coverage["trackedCount"], 3);
     assert_eq!(coverage["reviewedCount"], 0);
+}
+
+#[test]
+fn worktree_state_is_ignored_and_recreating_the_checkout_discards_findings() {
+    let f = Review::new();
+    let repo = &f.repo;
+    repo.git(["commit", "-m", "example"]);
+    assert!(!repo.path.join(".bb").exists());
+    assert!(f.bb(&["wt", "list"])["worktrees"][0].get("id").is_none());
+    assert!(!repo.path.join(".bb").exists());
+    f.bb(&["config", "set", "review", "--runner", "codex"]);
+    let path = repo.dir().join("linked");
+    let path = path.to_str().unwrap();
+    let add = || f.bb(&["wt", "add", "topic", "--path", path, "--no-open"]);
+    let run = |args: &[&str]| parse(&stdout(f.json_cmd(args).current_dir(path)));
+    add();
+    let id = run(&["wt", "list", "--branches"])["worktrees"][1]["id"].clone();
+    assert!(id.is_string());
+    assert_eq!(run(&["config", "get", "review"])["runner"], "codex");
+    let review = run(&["review", "run", "one", "--mode", "last-commit"]);
+    assert_eq!(review["findings"].as_array().unwrap().len(), 1);
+    let dir = Path::new(path).join(".bb").join(field(&review, "scope"));
+    let state: Value = serde_json::from_slice(&fs::read(dir.join("state.json")).unwrap()).unwrap();
+    let doc = dir.join(state["documents"][0].as_str().unwrap());
+    assert_eq!(doc.extension().unwrap(), "md");
+    assert!(fs::read_to_string(doc).unwrap().contains("\n## cause\n"));
+    assert!(
+        repo.git(["-C", path, "status", "--porcelain", "--untracked-files=all"])
+            .is_empty()
+    );
+    assert_eq!(
+        f.bb(&["findings", "list", "--mode", "last-commit"])["findings"],
+        json!([])
+    );
+    repo.git(["worktree", "remove", path]);
+    assert!(!dir.exists());
+    add();
+    assert_ne!(run(&["wt", "list"])["worktrees"][1]["id"], id);
+    assert_eq!(
+        run(&["findings", "list", "--mode", "last-commit"])["findings"],
+        json!([])
+    );
+    assert!(!repo.home.join(".local/state/bb").exists());
+    let other = repo.dir().join("other");
+    repo.git(["init", other.to_str().unwrap()]);
+    let independent = parse(&stdout(
+        f.json_cmd(&["config", "get", "review"]).current_dir(other),
+    ));
+    assert_eq!(independent["runner"], "claude");
+}
+
+#[test]
+fn refuses_symlinked_state_and_detects_modified_documents() {
+    let f = Review::new();
+    let root = f.repo.path.join(".bb");
+    std::os::unix::fs::symlink(&f.repo.home, &root).unwrap();
+    f.fail(&["review", "run", "one"], "Expected a .bb directory");
+    assert!(!f.repo.home.join("worktree-id").exists());
+    fs::remove_file(root).unwrap();
+    f.seed(&["one"]);
+    let manifest = f.manifest().unwrap();
+    let doc = manifest
+        .parent()
+        .unwrap()
+        .join(f.state()["documents"][0].as_str().unwrap());
+    fs::write(&doc, "changed").unwrap();
+    f.fail(&["findings", "list"], "modified outside bb");
+    assert_eq!(fs::read_to_string(doc).unwrap(), "changed");
 }

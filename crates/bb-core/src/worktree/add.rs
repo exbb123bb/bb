@@ -327,6 +327,8 @@ pub fn run_in(
             is_main: false,
         })
     });
+    // A checkout remains usable if local state cannot be initialized yet.
+    let _ = crate::store::initialize_worktree(&new_repo.current);
     let mut result = AddResult {
         path: new_repo.current.clone(),
         branch: branch.to_owned(),

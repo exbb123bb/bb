@@ -6,6 +6,8 @@ use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct WorktreeInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub path: String,
     pub branch: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -57,6 +59,7 @@ pub fn parse_porcelain_z(raw: &str, main: &str, current: &str) -> Vec<WorktreeIn
                 result.push(wt);
             }
             cur = Some(WorktreeInfo {
+                id: None,
                 main: path == main,
                 current: path == current,
                 path: path.to_owned(),
@@ -102,6 +105,7 @@ fn list_worktrees_direct(repo: &RepoContext) -> Option<Vec<WorktreeInfo>> {
     let (main_branch, main_oid) =
         crate::git::read_head_direct(&common_dir, &common_dir, &mut packed)?;
     let mut result = vec![WorktreeInfo {
+        id: None,
         path: repo.main.clone(),
         branch: main_branch,
         head: Some(main_oid.unwrap_or_else(|| zero_oid.clone())),
@@ -158,6 +162,7 @@ fn list_worktrees_direct(repo: &RepoContext) -> Option<Vec<WorktreeInfo>> {
         };
         let is_current = path_str == repo.current;
         result.push(WorktreeInfo {
+            id: None,
             path: path_str,
             branch,
             head: Some(oid.unwrap_or_else(|| zero_oid.clone())),
@@ -171,14 +176,21 @@ fn list_worktrees_direct(repo: &RepoContext) -> Option<Vec<WorktreeInfo>> {
 }
 
 pub fn list_worktrees(repo: &RepoContext) -> Result<Vec<WorktreeInfo>> {
-    if let Some(worktrees) = list_worktrees_direct(repo) {
-        return Ok(worktrees);
+    let mut worktrees = if let Some(worktrees) = list_worktrees_direct(repo) {
+        worktrees
+    } else {
+        let raw = git_stdout(
+            Path::new(&repo.main),
+            &["worktree", "list", "--porcelain", "-z"],
+        )?;
+        parse_porcelain_z(&raw, &repo.main, &repo.current)
+    };
+    for wt in &mut worktrees {
+        if !wt.prunable {
+            wt.id = crate::store::worktree_id(&wt.path);
+        }
     }
-    let raw = git_stdout(
-        Path::new(&repo.main),
-        &["worktree", "list", "--porcelain", "-z"],
-    )?;
-    Ok(parse_porcelain_z(&raw, &repo.main, &repo.current))
+    Ok(worktrees)
 }
 
 #[cfg(test)]
@@ -375,6 +387,7 @@ mod tests {
             list,
             vec![
                 WorktreeInfo {
+                    id: None,
                     path: "/tmp/my repo/bare".into(),
                     branch: None,
                     head: None,
@@ -384,6 +397,7 @@ mod tests {
                     prunable: false,
                 },
                 WorktreeInfo {
+                    id: None,
                     path: "/tmp/my repo/wt 1".into(),
                     branch: Some("feat/sub/branch".into()),
                     head: None,
@@ -399,6 +413,7 @@ mod tests {
     #[test]
     fn parse_branch_candidates_filters_shadows_deduplicates_and_preserves_order() {
         let worktrees = vec![WorktreeInfo {
+            id: None,
             path: "/tmp/repo".into(),
             branch: Some("main".into()),
             head: Some("1111111".into()),

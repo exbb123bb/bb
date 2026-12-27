@@ -223,11 +223,9 @@ impl Batch {
                 if fresh && !self.provider.acp() {
                     return Err(error);
                 }
-                let _ = ctx.store.record_review_progress(
-                    &job.lease,
-                    None,
-                    Some("Retrying fresh session"),
-                );
+                let _ = ctx
+                    .store
+                    .review_phase(&[&job.lease], "Retrying fresh session");
                 self.review_attempt(
                     job,
                     SessionStrategy::Fresh,

@@ -81,34 +81,7 @@ fn codex_retries_failed_fork_then_resumes_successful_reviewer_for_delta() {
     let last = calls.last().unwrap();
     assert_eq!(last["method"], "resume");
     assert!(field(last, "parent").starts_with("one-"));
-    let db = f.db();
-    let retry: String = db
-        .query_row(
-            "SELECT id FROM background_jobs WHERE kind='review' AND target_key='two'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let events = db
-        .prepare("SELECT kind,message FROM background_job_events WHERE job_id=? ORDER BY seq")
-        .unwrap()
-        .query_map([retry], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
-        })
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    let retry_idx = events
-        .iter()
-        .position(|(kind, message)| {
-            kind == "progress" && message.as_deref() == Some("Retrying fresh session")
-        })
-        .unwrap();
-    let succeeded = events
-        .iter()
-        .position(|(kind, _)| kind == "succeeded")
-        .unwrap();
-    assert!(retry_idx < succeeded);
+    assert_eq!(f.state()["jobs"], json!({}));
 }
 
 #[test]

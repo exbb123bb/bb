@@ -118,7 +118,7 @@ mod tests {
 
     #[test]
     fn set_with_no_flags_errors() -> Result<()> {
-        let db = Db::in_memory()?;
+        let db = Db::temporary()?;
         let err = set(&db, Role::Review, &Overrides::default()).unwrap_err();
         assert_eq!(err.to_string(), "Specify --runner, --model or --effort");
         Ok(())
@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn get_all_resolved_and_options_returns_profiles_and_efforts() -> Result<()> {
-        let db = Db::in_memory()?;
+        let db = Db::temporary()?;
         set(
             &db,
             Role::Review,

@@ -28,9 +28,9 @@ struct Lease {
 
 fn reserve(ctx: &Context, choice: &Choose, launch: Option<&str>) -> Result<Option<Lease>> {
     let unavailable = untracked(&ctx.store, &ctx.target.repo)?;
-    ctx.store.write(|conn, comparison| {
-        claims::require_available(conn, comparison)?;
-        let mut candidates = findings(conn, comparison)?;
+    ctx.store.write(|conn| {
+        claims::require_available(conn)?;
+        let mut candidates = findings(conn);
         for item in &mut candidates {
             item.annotate(&ctx.hash, &unavailable);
         }
@@ -39,7 +39,7 @@ fn reserve(ctx: &Context, choice: &Choose, launch: Option<&str>) -> Result<Optio
             .map(serde_json::to_value)
             .collect::<serde_json::Result<_>>()?;
         if let Some(token) = launch {
-            crate::store::launches::started(conn, token, &ctx.target.scope(), "fix")?;
+            crate::store::launches::started(&ctx.store.db, token, &ctx.target.scope(), "fix")?;
             selection::verify_queue(&candidates, &choice.selection.ids)?;
         }
         let items = selection::select(candidates, choice)?;
@@ -47,7 +47,7 @@ fn reserve(ctx: &Context, choice: &Choose, launch: Option<&str>) -> Result<Optio
             return Ok(None);
         }
         let id = uuid::Uuid::new_v4().to_string();
-        claims::insert(conn, comparison, &id, now() + LEASE, &items)?;
+        claims::insert(conn, &id, now() + LEASE, &items)?;
         Ok(Some(Lease { id, items }))
     })
 }

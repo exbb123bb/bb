@@ -6,7 +6,6 @@ import pty
 import re
 import select
 import signal
-import sqlite3
 import struct
 import subprocess
 import sys
@@ -17,7 +16,26 @@ from pathlib import Path
 cli = sys.argv[1]
 scenario = sys.argv[2] if len(sys.argv) > 2 else "all"
 home = Path(os.environ["HOME"])
-db = sqlite3.connect(os.environ["BB_DB"], isolation_level=None)
+settings = Path.cwd() / ".bb/shared/settings.json"
+
+
+def state():
+    return json.loads(next(Path.cwd().parent.glob(".bb/*/state.json")).read_text())
+
+
+def findings():
+    return json.loads(subprocess.check_output([cli, "findings", "list", "--json"]))["findings"]
+
+
+def update(*args):
+    subprocess.run([cli, "findings", "update", findings()[0]["key"], *args], check=True, capture_output=True)
+
+
+def rerun(title):
+    subprocess.run([cli, "review", "run", "one", "--force"], check=True, capture_output=True,
+                   env={**os.environ, "WAIT": "0", "TITLE": title})
+
+
 record = home / "receipt"
 
 FAKE_HOST_SH = r"""#!/bin/bash
@@ -393,7 +411,7 @@ def tabs_and_files():
     expect("Tab", "tree")
     send("]vy")
     expect("Y29uc3QgeD0x", "Sent to terminal clipboard")
-    prefs = json.loads(Path(os.environ["BB_DB"] + ".files.json").read_text())
+    prefs = json.loads((Path.cwd().parent / ".bb/files.json").read_text())
     assert prefs["width"] == 43 and not prefs["plain_icons"]
     resize(48)
     child.send_signal(signal.SIGWINCH)
@@ -447,14 +465,14 @@ def review_notes_fix_settings():
     expect("Actions")
     send("n")
     expect("Editing")
-    db.execute("UPDATE findings SET mark='queued',revision=revision+1")
+    update("--mark", "queued")
     send("\x1b[200~qFf中\nline\x1b[201~")
     expect("Saved")
-    assert db.execute("SELECT note,mark FROM findings").fetchone() == ("qFf中\nline", "queued")
+    assert tuple(findings()[0][k] for k in ("note", "mark")) == ("qFf中\nline", "queued")
     send("!")
     expect("Saving…")
     expect("Saved")
-    assert db.execute("SELECT note,mark FROM findings").fetchone() == ("qFf中\nline!", "queued")
+    assert tuple(findings()[0][k] for k in ("note", "mark")) == ("qFf中\nline!", "queued")
     send("\x1b")
     expect("queued")
     send("v")
@@ -486,10 +504,8 @@ def review_notes_fix_settings():
     expect("Saved")
     send("\x1b")
     expect("Actions")
-    profiles = dict(
-        (r[0], r[1:])
-        for r in db.execute("SELECT role,runner,model,effort FROM profiles").fetchall()
-    )
+    profiles = {role: (p["runner"], p["model"], p["effort"])
+                for role, p in json.loads(settings.read_text())["profiles"].items()}
     assert profiles["review"][1] != "" and profiles["review"][2] != "", profiles
     assert profiles["fix"] == ("codex", "My-Custom-Model", ""), profiles
     send("q")
@@ -498,10 +514,10 @@ def review_notes_fix_settings():
     assert argv[1:6] == ["run", "--block", "B1", "--split", "right"]
     assert argv[argv.index("--cwd") + 1] == str(Path.cwd().parent)
     assert "--queued" not in argv and argv[-1].startswith("one/")
-    db.execute("UPDATE findings SET note='external', revision=revision+1")
+    update("--note", "external")
     result = subprocess.run(argv[argv.index("--") + 1:], capture_output=True, timeout=5)
     assert result.returncode and b"Queue changed" in result.stderr, result
-    assert not db.execute("SELECT * FROM fix_claims").fetchall()
+    assert not state()["claim"]
 
 
 def worktrees_tab():
@@ -707,18 +723,8 @@ def worktrees_dashboard():
     # Unchecked local branch kept separate from active worktrees.
     subprocess.run(["git", "-C", str(main_repo), "branch", "br-unchecked"], check=True)
 
-    # Insert one open review finding for wt_conflict in SQLite.
-    wt_conflict_real = str(wt_conflict.resolve())
-    db.execute(
-        "INSERT INTO comparisons(id,repo,branch,mode) VALUES (99, ?, 'feat/ahead-dirty', 'branch')",
-        (wt_conflict_real,),
-    )
-    db.execute(
-        "INSERT INTO reviews VALUES (99,'one','base',NULL,'h','c',NULL,1700000000000)",
-    )
-    db.execute(
-        "INSERT INTO findings VALUES (99,'one','f99','extra.js',1,'major','bug','open issue','[]',NULL,'clear','',1,1,0)",
-    )
+    subprocess.run([cli, "review", "run", "one", "--mode", "branch"],
+                   cwd=wt_conflict, check=True, capture_output=True)
 
     # Launch with no provider login (strip fake provider CLIs from PATH).
     no_providers = home / "no-providers"
@@ -774,15 +780,15 @@ def worktrees_dashboard():
 
 
 def stale_draft_and_herdr_fix():
-    db.execute("UPDATE findings SET mark='queued', note='external', revision=revision+1")
+    update("--mark", "queued", "--note", "external")
     start()
     open_review()
     send("n")
     expect("Editing")
-    db.execute("UPDATE findings SET content_version=content_version+1,revision=revision+1")
+    rerun("new content")
     send("draft")
     expect("Save failed")
-    assert db.execute("SELECT note FROM findings").fetchone() == ("external",)
+    assert (findings()[0]["note"],) == ("external",)
     send("\x07")
     expect("discarded")
     send("v")
@@ -795,7 +801,7 @@ def stale_draft_and_herdr_fix():
     assert argv[1:5] == ["run", "--bg", "--outlive-parent", "--no-notify"]
     result = subprocess.run(argv[argv.index("--") + 1:], capture_output=True, timeout=5)
     assert result.returncode == 0, result
-    assert db.execute("SELECT mark FROM findings").fetchone() == ("queued",)
+    assert (findings()[0]["mark"],) == ("queued",)
     child.terminate()
     restored()
 
@@ -819,9 +825,7 @@ def detached_review_and_delete():
     # avoiding a 950ms wait for the UI's periodic review-tab auto-refresh.
     until = time.monotonic() + 6
     while time.monotonic() < until:
-        if db.execute(
-            "SELECT 1 FROM background_jobs WHERE kind='review' AND target_key='one' AND owns_slot=1 AND state='running'"
-        ).fetchone():
+        if state()["jobs"].get("one", {}).get("phase") == "Reviewing":
             break
         time.sleep(0.005)
     else:
@@ -832,12 +836,12 @@ def detached_review_and_delete():
     expect("one · Reviewing")
     send("\r")
     expect("Cancelled")
-    assert not db.execute("SELECT * FROM background_jobs WHERE kind='review' AND owns_slot=1").fetchall()
+    assert not state()["jobs"]
     send("\x03")
     restored()
     until = time.monotonic() + 6
     while time.monotonic() < until:
-        if db.execute("SELECT message FROM ui_launches WHERE kind='review'").fetchone()[0] != "Running":
+        if next(t["message"] for t in json.loads(settings.read_text())["launches"].values() if t["kind"] == "review") != "Running":
             break
         time.sleep(0.005)
     else:
@@ -846,15 +850,15 @@ def detached_review_and_delete():
     # Delete finding with D: rejects stale revision, then deletes after refresh.
     start()
     open_review()
-    db.execute("UPDATE findings SET title='updated-title', revision=revision+1")
+    rerun("updated-title")
     send("D")
     expect("Finding changed")
-    assert len(db.execute("SELECT * FROM findings").fetchall()) == 1
+    assert len(findings()) == 1
     send("u")
     expect("updated-title")
     send("D")
     expect("Deleted")
-    assert db.execute("SELECT * FROM findings").fetchall() == []
+    assert findings() == []
     send("D")
     expect("No selected finding")
     send("q")

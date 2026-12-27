@@ -468,7 +468,7 @@ pub fn worktree_at(
         .any(|(m, res)| res.is_ok() && m.includes_working_tree());
 
     // Run distinct git diffs (raw summary when `--files` is false, full diff+raw when true),
-    // ADR loading, SQLite record fetches, and untracked checks concurrently.
+    // ADR loading, review record fetches, and untracked checks concurrently.
     let (diff_results, records_by_mode, unavailable_res, untracked_files_res, adr_cache) =
         std::thread::scope(|s| {
             let diff_handles: Vec<_> = diff_keys
@@ -636,7 +636,7 @@ mod tests {
 
     #[test]
     fn context_with_diff_hash_is_sensitive_to_base_and_diff() -> Result<()> {
-        let db = Db::in_memory()?;
+        let db = Db::temporary()?;
         let t1 = Target {
             repo: "/r".into(),
             branch: "main".into(),
@@ -659,7 +659,7 @@ mod tests {
     #[test]
     fn snapshot_ui_vs_non_ui_stale_filters_unavailable_and_empty_diff() -> Result<()> {
         let repo = init_git_repo()?;
-        let db = Db::in_memory()?;
+        let db = Db::temporary()?;
         let target = Target {
             repo: repo.path().to_string_lossy().into_owned(),
             branch: "main".into(),
@@ -679,6 +679,20 @@ mod tests {
 
         // Seed review for 'a' with matching hash but mismatched config -> stale = true
         // Seed findings for 'a' (clear, fixed, dismissed) and 'b' (queued on untracked file -> unavailable)
+        for (name, rows) in [
+            (
+                "a",
+                vec![("f1", "clear"), ("f2", "fixed"), ("f3", "dismissed")],
+            ),
+            ("b", vec![("f4", "queued")]),
+        ] {
+            let lease = ctx
+                .store
+                .reserve_reviews(&[(name.into(), "cfg".into())], &ctx.hash, true, "b1", 60000)?
+                .remove(0)
+                .1;
+            ctx.store.save_review(&lease,name,&serde_json::json!({"hash":ctx.hash,"config":"wrong-cfg","base":"HEAD"}),|_|rows.into_iter().map(|(id,mark)|serde_json::json!({"id":id,"reviewer":name,"key":format!("{name}/{id}"),"file":if name=="a"{"tracked.rs"}else{"untracked.rs"},"mark":mark,"title":"Title","kind":"bug","severity":"major","sections":{},"note":""})).collect())?;
+        }
         let jobs = ctx.store.reserve_reviews(
             &[("b".into(), "c".into())],
             &ctx.hash,
@@ -687,28 +701,7 @@ mod tests {
             60_000,
         )?;
         let job_b = jobs[0].1.job_id.to_string();
-        ctx.store.write(|conn, cid| {
-            conn.execute(
-                "INSERT INTO review_failures VALUES (?1, 'b', ?2, 'transient error')",
-                rusqlite::params![cid, job_b],
-            )?;
-            conn.execute(
-                "INSERT INTO reviews VALUES
-                    (?1,'a','HEAD',NULL,?2,'wrong-cfg',NULL,100),
-                    (?1,'b','HEAD',NULL,?2,'wrong-cfg',NULL,100)",
-                rusqlite::params![cid, ctx.hash],
-            )?;
-            conn.execute(
-                "INSERT INTO findings VALUES
-                    (?1,'a','f1','tracked.rs',1,'major','bug','Open A','[]',NULL,'clear','',1,1,0),
-                    (?1,'a','f2','tracked.rs',2,'minor','bug','Fixed A','[]',NULL,'fixed','',2,2,0),
-                    (?1,'a','f3','tracked.rs',3,'minor','bug','Dismissed A','[]',NULL,'dismissed','',3,3,0),
-                    (?1,'b','f4','untracked.rs',1,'major','bug','Untracked B','[]',NULL,'queued','',4,4,0)",
-                [cid],
-            )?;
-            launches::ticket_on(conn, &target.scope(), "review", crate::domain::now())?;
-            Ok(())
-        })?;
+        launches::ticket_on(&db, &target.scope(), "review", crate::domain::now())?;
         // Create untracked.rs so git::untracked marks it unavailable
         std::fs::write(repo.path().join("untracked.rs"), "hi\n")?;
 

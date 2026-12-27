@@ -1,269 +1,304 @@
 pub(crate) mod claims;
 mod jobs;
 pub mod launches;
-mod migrations;
 mod records;
 mod reviews;
 mod summary;
 mod usage;
 
-use crate::domain::Target;
-use anyhow::{Result, anyhow};
-pub use records::{Finding, findings};
-use records::{replace_findings, result};
+use crate::domain::{Target, now};
+use anyhow::{Context, Result, ensure};
+pub use records::Finding;
+pub(crate) use records::findings;
 pub use reviews::ComparisonRecords;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    env, fs,
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    collections::BTreeMap,
+    fs,
+    io::Write,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
 };
 pub use summary::{ReviewSummary, ReviewedRecord};
 
 #[derive(Clone)]
-pub struct Db(Arc<Mutex<Connection>>);
+pub struct Db {
+    main: Option<PathBuf>,
+    #[cfg(test)]
+    temp: Option<std::sync::Arc<tempfile::TempDir>>,
+}
 
 #[derive(Clone)]
 pub struct Store {
-    db: Db,
+    pub(crate) db: Db,
     target: Target,
 }
 
-pub(super) fn truncate_message(message: &str) -> String {
-    message.chars().take(500).collect()
+#[derive(Default, Serialize, Deserialize)]
+struct Settings {
+    profiles: BTreeMap<String, Value>,
+    launches: BTreeMap<String, launches::Ticket>,
 }
 
-pub(super) fn save_profile(db: &Connection, role: &str, p: &Value) -> Result<()> {
-    db.execute(
-        "INSERT OR REPLACE INTO profiles(role,runner,model,effort) VALUES(?,?,?,?)",
-        params![
-            role,
-            p["runner"].as_str(),
-            p["model"].as_str(),
-            p["effort"].as_str()
-        ],
-    )?;
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct Comparison {
+    branch: String,
+    mode: String,
+    reviews: BTreeMap<String, Value>,
+    failures: BTreeMap<String, String>,
+    jobs: BTreeMap<String, jobs::Job>,
+    claim: Option<claims::Claim>,
+    latest_batch: String,
+    usage: Vec<Value>,
+    documents: Vec<String>,
+    #[serde(skip)]
+    items: Vec<records::Item>,
+}
+
+fn read_file(path: &Path) -> Result<Option<Vec<u8>>> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        meta => {
+            ensure!(meta?.is_file(), "Expected regular file: {}", path.display());
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(nix::libc::O_NOFOLLOW)
+                .open(path)?;
+            Ok(Some(std::io::read_to_string(file)?.into_bytes()))
+        }
+    }
+}
+
+fn publish(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    tmp.write_all(bytes)?;
+    tmp.persist(path)?;
     Ok(())
 }
 
+fn directory(path: &Path, create: bool) -> Result<Option<fs::File>> {
+    if create {
+        match fs::DirBuilder::new().mode(0o700).create(path) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    match path.symlink_metadata() {
+        Err(e) if !create && e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        meta => ensure!(meta?.is_dir(), "Expected directory: {}", path.display()),
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_DIRECTORY)
+        .open(path)?;
+    if create {
+        file.lock()?
+    } else {
+        file.lock_shared()?
+    }
+    Ok(Some(file))
+}
+
+pub fn worktree_id(repo: &str) -> Option<String> {
+    let root = Path::new(repo).join(".bb");
+    if !root.symlink_metadata().ok()?.is_dir() {
+        return None;
+    }
+    let id = read_file(&root.join("worktree-id")).ok()??;
+    Some(uuid::Uuid::try_parse_ascii(&id).ok()?.to_string())
+}
+
+fn initialize(root: &Path) -> Result<()> {
+    let ignore = root.join(".gitignore");
+    match read_file(&ignore)? {
+        None => {
+            ensure!(
+                fs::read_dir(root)?.next().is_none(),
+                "Refusing to hide existing files in {}",
+                root.display()
+            );
+            publish(&ignore, b"*\n")?;
+        }
+        Some(bytes) => ensure!(bytes == b"*\n", "Unexpected .bb/.gitignore"),
+    }
+    let id = root.join("worktree-id");
+    if let Some(bytes) = read_file(&id)? {
+        uuid::Uuid::try_parse_ascii(&bytes).context("Invalid .bb/worktree-id")?;
+    } else {
+        publish(&id, uuid::Uuid::new_v4().to_string().as_bytes())?;
+    }
+    Ok(())
+}
+
+pub fn initialize_worktree(repo: &str) -> Result<()> {
+    let root = Path::new(repo).join(".bb");
+    let _lock = directory(&root, true)?;
+    initialize(&root)
+}
+
 impl Db {
-    pub fn path() -> PathBuf {
-        env::var_os("BB_DB")
-            .filter(|p| !p.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                PathBuf::from(env::var_os("HOME").unwrap_or_default())
-                    .join(".local/state/bb/reviews.sqlite")
-            })
-    }
-
     pub fn open() -> Result<Self> {
-        Self::open_at(&Self::path())
+        let cwd = std::env::current_dir()?;
+        let main = crate::worktree::resolve_repo(&cwd)
+            .ok()
+            .map(|repo| PathBuf::from(repo.main));
+        Ok(Self {
+            main,
+            #[cfg(test)]
+            temp: None,
+        })
     }
-
-    pub fn open_at(path: &Path) -> Result<Self> {
-        if let Some(dir) = path.parent()
-            && !dir.is_dir()
-        {
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(dir)?;
-        }
-        let mut db = Connection::open(path)?;
-        if path.as_os_str() != ":memory:" {
-            let needs_chmod = fs::metadata(path)
-                .map(|m| (m.permissions().mode() & 0o777) != 0o600)
-                .unwrap_or(true);
-            if needs_chmod {
-                fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-            }
-        }
-        db.execute_batch(
-            "PRAGMA busy_timeout = 5000;
-             PRAGMA foreign_keys = ON;
-             PRAGMA synchronous = NORMAL;
-             PRAGMA temp_store = MEMORY;",
-        )?;
-        migrations::initialize(&mut db, path)?;
-        let journal: String = db.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
-        if !journal.eq_ignore_ascii_case("wal") {
-            db.pragma_update(None, "journal_mode", "WAL")?;
-        }
-        Ok(Self(Arc::new(Mutex::new(db))))
+    pub fn open_at(main: &Path) -> Result<Self> {
+        Ok(Self {
+            main: Some(std::path::absolute(main)?),
+            #[cfg(test)]
+            temp: None,
+        })
     }
-
     #[cfg(test)]
-    pub(crate) fn in_memory() -> Result<Self> {
-        let mut db = Connection::open_in_memory()?;
-        db.pragma_update(None, "foreign_keys", true)?;
-        migrations::initialize(&mut db, Path::new(":memory:"))?;
-        Ok(Self(Arc::new(Mutex::new(db))))
+    pub(crate) fn temporary() -> Result<Self> {
+        let dir = tempfile::tempdir()?;
+        Ok(Self {
+            main: Some(dir.path().into()),
+            temp: Some(dir.into()),
+        })
     }
-
-    pub(crate) fn conn(&self) -> Result<MutexGuard<'_, Connection>> {
-        self.0.lock().map_err(|_| anyhow!("Database lock poisoned"))
+    fn root(&self, repo: &str) -> PathBuf {
+        #[cfg(test)]
+        if let Some(dir) = &self.temp {
+            return dir.path().join(".bb");
+        }
+        Path::new(repo).join(".bb")
     }
-
+    fn settings<T>(&self, write: bool, f: impl FnOnce(&mut Settings) -> Result<T>) -> Result<T> {
+        let Some(main) = &self.main else {
+            ensure!(!write, "Configuration requires a Git repository");
+            return f(&mut Settings::default());
+        };
+        let root = main.join(".bb");
+        if !root.try_exists()? && !write {
+            return f(&mut Settings::default());
+        }
+        if write && !root.join("worktree-id").try_exists()? {
+            let _lock = directory(&root, true)?;
+            initialize(&root)?;
+        }
+        ensure!(
+            root.symlink_metadata()?.is_dir(),
+            "Expected a .bb directory"
+        );
+        let dir = root.join("shared");
+        let Some(_lock) = directory(&dir, write)? else {
+            return f(&mut Settings::default());
+        };
+        let path = dir.join("settings.json");
+        let mut data: Settings = read_file(&path)?
+            .map(|b| serde_json::from_slice(&b))
+            .transpose()?
+            .unwrap_or_default();
+        let result = f(&mut data)?;
+        if write {
+            publish(&path, &serde_json::to_vec_pretty(&data)?)?;
+        }
+        Ok(result)
+    }
+    pub fn profiles(&self) -> Result<Value> {
+        self.settings(false, |s| Ok(json!(s.profiles)))
+    }
+    pub fn update_profile(
+        &self,
+        role: &str,
+        edit: impl FnOnce(&Value) -> Result<Value>,
+    ) -> Result<Value> {
+        self.settings(true, |s| {
+            let value = edit(&json!(s.profiles))?;
+            s.profiles.insert(role.into(), value.clone());
+            Ok(value)
+        })
+    }
     pub fn scoped(&self, target: &Target) -> Store {
         Store {
             db: self.clone(),
             target: target.clone(),
         }
     }
+}
 
-    pub fn profiles(&self) -> Result<Value> {
-        let db = self.conn()?;
-        Self::read_profiles(&db)
-    }
-
-    fn read_profiles(db: &Connection) -> Result<Value> {
-        let mut data = json!({});
-        let mut stmt = db.prepare_cached(
-            "SELECT role,coalesce(runner,''),coalesce(model,''),coalesce(effort,'') FROM profiles",
-        )?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            data[row.get::<_, String>(0)?] = json!({
-                "runner": row.get::<_, String>(1)?,
-                "model": row.get::<_, String>(2)?,
-                "effort": row.get::<_, String>(3)?
-            });
+impl Comparison {
+    fn manifest(dir: &Path) -> Result<Self> {
+        let mut state: Self = read_file(&dir.join("state.json"))?
+            .map(|b| serde_json::from_slice(&b))
+            .transpose()?
+            .unwrap_or_default();
+        let time = now();
+        state.jobs.retain(|_, j| j.lease.lease_expires_at >= time);
+        if state.claim.as_ref().is_some_and(|c| c.until <= time) {
+            state.claim = None;
         }
-        Ok(data)
+        Ok(state)
     }
-
-    pub fn update_profile(
-        &self,
-        role: &str,
-        edit: impl FnOnce(&Value) -> Result<Value>,
-    ) -> Result<Value> {
-        let mut db = self.conn()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result = edit(&Self::read_profiles(&tx)?)?;
-        save_profile(&tx, role, &result)?;
-        tx.commit()?;
-        Ok(result)
+    fn load(dir: &Path) -> Result<Self> {
+        let mut state = Self::manifest(dir)?;
+        for name in &state.documents {
+            state.items.push(records::Item::read(dir, name)?);
+        }
+        Ok(state)
+    }
+    fn save(&mut self, dir: &Path) -> Result<()> {
+        // Publish immutable documents before switching the manifest. Readers hold the
+        // directory lock until they finish loading the referenced generation.
+        let old = std::mem::take(&mut self.documents);
+        for item in &self.items {
+            let (name, body) = item.document()?;
+            if !old.contains(&name) {
+                publish(&dir.join(&name), body.as_bytes())?;
+            }
+            self.documents.push(name);
+        }
+        publish(&dir.join("state.json"), &serde_json::to_vec_pretty(self)?)?;
+        for name in old {
+            if !self.documents.contains(&name) {
+                let _ = fs::remove_file(dir.join(name));
+            }
+        }
+        Ok(())
     }
 }
 
 impl Store {
-    fn transaction<T>(
+    fn read_state<T>(
         &self,
-        write: bool,
-        f: impl FnOnce(&Connection, i64) -> Result<T>,
+        load: fn(&Path) -> Result<Comparison>,
+        f: impl FnOnce(&Comparison) -> Result<T>,
     ) -> Result<T> {
-        let mut db = self.db.conn()?;
-        let tx = db.transaction_with_behavior(if write {
-            TransactionBehavior::Immediate
-        } else {
-            TransactionBehavior::Deferred
-        })?;
-        let t = &self.target;
-        let key = [t.repo.as_str(), t.branch.as_str(), t.mode.as_str()];
-        if write {
-            tx.execute(
-                "INSERT INTO comparisons(repo,branch,mode) VALUES(?,?,?) ON CONFLICT DO NOTHING",
-                key,
-            )?;
-        }
-        let cid = tx
-            .query_row(
-                "SELECT id FROM comparisons WHERE repo=? AND branch=? AND mode=?",
-                key,
-                |row| row.get(0),
-            )
-            .optional()?
-            .unwrap_or(0);
-        let result = f(&tx, cid)?;
-        tx.commit()?;
+        let root = self.db.root(&self.target.repo);
+        let Some(_lock) = directory(&root, false)? else {
+            return f(&Comparison::default());
+        };
+        let dir = root.join(self.target.scope());
+        let Some(_scope) = directory(&dir, false)? else {
+            return f(&Comparison::default());
+        };
+        let state = load(&dir).with_context(|| format!("Reading {}", dir.display()))?;
+        f(&state)
+    }
+    fn read<T>(&self, f: impl FnOnce(&Comparison) -> Result<T>) -> Result<T> {
+        self.read_state(Comparison::load, f)
+    }
+    pub(crate) fn write<T>(&self, f: impl FnOnce(&mut Comparison) -> Result<T>) -> Result<T> {
+        let root = self.db.root(&self.target.repo);
+        let _lock = directory(&root, true)?.context("Missing .bb directory")?;
+        initialize(&root)?;
+        let dir = root.join(self.target.scope());
+        let _scope = directory(&dir, true)?.context("Missing comparison directory")?;
+        let mut state =
+            Comparison::load(&dir).with_context(|| format!("Reading {}", dir.display()))?;
+        state.branch = self.target.branch.clone();
+        state.mode = self.target.mode.as_str().into();
+        let result = f(&mut state)?;
+        state.save(&dir)?;
         Ok(result)
-    }
-
-    pub fn read<T>(&self, f: impl FnOnce(&Connection, i64) -> Result<T>) -> Result<T> {
-        self.transaction(false, f)
-    }
-
-    pub fn write<T>(&self, f: impl FnOnce(&Connection, i64) -> Result<T>) -> Result<T> {
-        self.transaction(true, f)
-    }
-}
-
-// SQLite INTEGER is signed. Preserve checked conversion for unsigned domain values.
-fn get_unsigned<T: TryFrom<i64>>(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<T> {
-    let value = row.get(index)?;
-    T::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, value))
-}
-
-fn get_optional_unsigned<T: TryFrom<i64>>(
-    row: &rusqlite::Row<'_>,
-    index: usize,
-) -> rusqlite::Result<Option<T>> {
-    let value: Option<i64> = row.get(index)?;
-    value
-        .map(|value| {
-            T::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, value))
-        })
-        .transpose()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::Mode;
-
-    fn sample_target() -> Target {
-        Target {
-            repo: "/repo/a".into(),
-            branch: "main".into(),
-            mode: Mode::Branch,
-            base: "abc123".into(),
-            tree: None,
-        }
-    }
-
-    #[test]
-    fn open_at_creates_dir_0700_and_db_0600() -> Result<()> {
-        let dir = tempfile::TempDir::new()?;
-        let nested = dir.path().join("sub/state");
-        let path = nested.join("reviews.sqlite");
-        let _db = Db::open_at(&path)?;
-        let dir_mode = fs::metadata(&nested)?.permissions().mode() & 0o777;
-        let file_mode = fs::metadata(&path)?.permissions().mode() & 0o777;
-        assert_eq!(dir_mode, 0o700);
-        assert_eq!(file_mode, 0o600);
-        Ok(())
-    }
-
-    #[test]
-    fn store_read_does_not_insert_comparison_for_unseen_target() -> Result<()> {
-        let db = Db::in_memory()?;
-        let store = db.scoped(&sample_target());
-        let cid = store.read(|_, cid| Ok(cid))?;
-        assert_eq!(cid, 0);
-        let count: i64 = db
-            .conn()?
-            .query_row("SELECT COUNT(*) FROM comparisons", [], |r| r.get(0))?;
-        assert_eq!(count, 0);
-        Ok(())
-    }
-
-    #[test]
-    fn update_profile_rolls_back_on_closure_error() -> Result<()> {
-        let db = Db::in_memory()?;
-        db.update_profile("review", |_| {
-            Ok(json!({"runner": "claude", "model": "sonnet", "effort": "high"}))
-        })?;
-        let err = db
-            .update_profile("review", |_| Err(anyhow!("boom")))
-            .expect_err("closure error should propagate");
-        assert_eq!(err.to_string(), "boom");
-        assert_eq!(
-            db.profiles()?["review"],
-            json!({"runner": "claude", "model": "sonnet", "effort": "high"})
-        );
-        Ok(())
     }
 }

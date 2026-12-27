@@ -92,7 +92,7 @@ fn list_distinguishes_checked_out_branches_detached_and_prunable_worktrees() {
             ["remote-only", "remote", "origin/remote-only"]
         ])
     );
-    assert!(!repo.db.exists());
+    assert!(!repo.settings.exists());
 }
 
 #[test]
@@ -502,6 +502,7 @@ fn include_skips_main_checkout_and_unignored_untracked_files() {
     repo.git(["add", ".gitignore", ".worktreeinclude"]);
     repo.git(["commit", "-m", "setup"]);
     repo.write("keep.ignored", "IGNORED\n");
+    repo.write(".bb/state.ignored", "PRIVATE");
     repo.write("untracked.txt", "UNTRACKED\n");
     assert_eq!(repo.bb(["worktree", "include"])["copied"], json!([]));
     let wt = repo.dir().join("wt-inc-extra");
@@ -520,6 +521,7 @@ fn include_skips_main_checkout_and_unignored_untracked_files() {
         "IGNORED\n"
     );
     assert!(!wt.join("untracked.txt").exists());
+    assert!(!wt.join(".bb/state.ignored").exists());
 }
 
 #[test]
@@ -944,7 +946,7 @@ fn open_selects_rex_and_herdr_destinations_by_branch_path_or_current_checkout() 
     let last = calls().pop().unwrap();
     assert_eq!(last["tool"], "rex");
     assert_eq!(last["args"][0], "new");
-    assert!(!repo.db.exists());
+    assert!(!repo.settings.exists());
 }
 
 #[test]
@@ -993,7 +995,7 @@ fn open_auto_detects_tmux_wezterm_and_shell_and_rejects_stale_destinations() {
         repo.fail(["worktree", "open", "stale-open"]).1["code"],
         "prunable_worktree"
     );
-    assert!(!repo.db.exists());
+    assert!(!repo.settings.exists());
 }
 
 fn add(repo: &Repo, branch: &str) -> std::path::PathBuf {
@@ -1117,5 +1119,5 @@ fn local_merge_handles_fast_forward_divergence_conflicts_and_dirty_checkouts() {
     repo.git(["checkout", "-b", "other"]);
     assert_eq!(refused()["code"], "main_not_checked_out");
     repo.git(["checkout", "main"]);
-    assert!(!repo.db.exists());
+    assert!(!repo.settings.exists());
 }

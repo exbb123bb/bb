@@ -912,6 +912,7 @@ mod tests {
 
     pub(super) fn sample_wt(path: &str, branch: Option<&str>, main: bool) -> WorktreeInfo {
         WorktreeInfo {
+            id: None,
             path: path.into(),
             branch: branch.map(str::to_owned),
             head: Some("a18f621".into()),
@@ -1361,7 +1362,7 @@ mod tests {
             ctx,
             wts,
             target,
-            |_| Err(anyhow::anyhow!("sqlite database is locked")),
+            |_| Err(anyhow::anyhow!("review state unavailable")),
             tx,
         );
 
@@ -1388,7 +1389,7 @@ mod tests {
         assert!(up.summary.activity.available().is_some());
         assert_eq!(
             up.summary.review.unavailable_reason(),
-            Some("sqlite database is locked")
+            Some("review state unavailable")
         );
     }
 

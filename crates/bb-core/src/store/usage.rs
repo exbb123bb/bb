@@ -1,82 +1,37 @@
-use super::Store;
+use super::{Comparison, Store};
 use anyhow::Result;
-use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-
+impl Comparison {
+    pub(super) fn usage(&self, latest: bool) -> Vec<Value> {
+        self.usage
+            .iter()
+            .filter(|u| !latest || u["batch"] == self.latest_batch)
+            .cloned()
+            .collect()
+    }
+}
 impl Store {
     pub fn record_review_usage(&self, usage: &Value) -> Result<()> {
-        self.write(|conn, cid| {
-            conn.execute(
-                "INSERT INTO usage(comparison_id,batch_id,started_at,name,runner,model,strategy,time,
-                 session_id,input_tokens,cached_tokens,output_tokens,cost)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
-                params![
-                    cid,
-                    usage["batch"].as_str(),
-                    usage["batchStartedAt"].as_u64().map(i64::try_from).transpose()?,
-                    usage["name"].as_str(),
-                    usage["runner"].as_str(),
-                    usage["model"].as_str(),
-                    usage["attempt"].as_str(),
-                    usage["time"].as_u64().map(i64::try_from).transpose()?,
-                    usage["sessionId"].as_str(),
-                    usage["input"].as_i64(),
-                    usage["cached"].as_i64(),
-                    usage["output"].as_i64(),
-                    usage["cost"].as_f64()
-                ],
-            )?;
+        self.write(|s| {
+            let mut row = usage.clone();
+            if let Some(fields) = row.as_object_mut() {
+                fields.retain(|_, v| !v.is_null());
+            }
+            if let Some(n) = row["input"]
+                .as_i64()
+                .zip(row["cached"].as_i64())
+                .and_then(|(i, c)| i.checked_sub(c))
+            {
+                row["uncached"] = json!(n);
+            }
+            s.usage.push(row);
             Ok(())
         })
     }
-
     pub fn usage(&self, latest: bool) -> Result<Vec<Value>> {
-        self.read(|conn, cid| read_usage(conn, cid, latest))
+        self.read(|s| Ok(s.usage(latest)))
     }
 }
-
-pub(super) fn read_usage(conn: &Connection, cid: i64, latest: bool) -> Result<Vec<Value>> {
-    let select =
-        "SELECT batch_id,started_at,name,runner,model,strategy,time,session_id,input_tokens,
-         cached_tokens,output_tokens,cost FROM usage WHERE comparison_id=?1";
-    let filter = if latest {
-        "AND batch_id=(SELECT latest_batch FROM comparisons WHERE id=?1)"
-    } else {
-        ""
-    };
-    let mut query = conn.prepare_cached(&format!("{select} {filter} ORDER BY id"))?;
-    let rows = query.query_map([cid], |r| {
-        let mut usage = json!({
-            "batch": r.get::<_, String>(0)?,
-            "batchStartedAt": r.get::<_, i64>(1)?,
-            "name": r.get::<_, String>(2)?,
-            "runner": r.get::<_, String>(3)?,
-            "model": r.get::<_, String>(4)?,
-            "attempt": r.get::<_, String>(5)?,
-            "time": r.get::<_, i64>(6)?
-        });
-        if let Some(session) = r.get::<_, Option<String>>(7)? {
-            usage["sessionId"] = json!(session);
-        }
-        let input: Option<i64> = r.get(8)?;
-        let cached: Option<i64> = r.get(9)?;
-        let output: Option<i64> = r.get(10)?;
-        for (key, value) in [("input", input), ("cached", cached), ("output", output)] {
-            if let Some(value) = value {
-                usage[key] = json!(value);
-            }
-        }
-        if let Some(uncached) = input.zip(cached).and_then(|(i, c)| i.checked_sub(c)) {
-            usage["uncached"] = json!(uncached);
-        }
-        if let Some(cost) = r.get::<_, Option<f64>>(11)? {
-            usage["cost"] = json!(cost);
-        }
-        Ok(usage)
-    })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,10 +50,10 @@ mod tests {
 
     #[test]
     fn usage_latest_vs_all_and_optional_fields() -> Result<()> {
-        let db = Db::in_memory()?;
+        let db = Db::temporary()?;
         let store = db.scoped(&target("main"));
-        store.write(|conn, cid| {
-            conn.execute("UPDATE comparisons SET latest_batch='b2' WHERE id=?", [cid])?;
+        store.write(|conn| {
+            conn.latest_batch = "b2".into();
             Ok(())
         })?;
 

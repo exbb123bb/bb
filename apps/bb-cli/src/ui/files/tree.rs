@@ -94,6 +94,9 @@ impl Tree {
             }
         }
         for entry in paths(&ignored) {
+            if Path::new(entry).starts_with(".bb") {
+                continue;
+            }
             if let Some(path) = entry.strip_suffix('/') {
                 tree.insert(path, true, true, None);
             } else if seen.insert(entry) {

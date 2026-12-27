@@ -576,7 +576,7 @@ mod tests {
 
         let repo_str = repo.canonicalize().unwrap().to_string_lossy().into_owned();
         let wt_str = wt.canonicalize().unwrap().to_string_lossy().into_owned();
-        let db = Db::open_at(&tmp.path().join("test.sqlite")).unwrap();
+        let db = Db::open_at(&repo).unwrap();
         let mut ui = Ui {
             active_repo: repo_str.clone(),
             initial_repo: repo_str.clone(),
@@ -695,7 +695,7 @@ mod tests {
         // blocks, never arms force_armed, and keeps the worktree intact.
         let repo_str = repo.canonicalize().unwrap().to_string_lossy().into_owned();
         let wt_gitdir = repo.join(".git/worktrees/wt-corrupt");
-        let db = Db::open_at(&tmp.path().join("test.sqlite")).unwrap();
+        let db = Db::open_at(&repo).unwrap();
         let mut ui = Ui {
             active_repo: repo_str.clone(),
             initial_repo: repo_str.clone(),

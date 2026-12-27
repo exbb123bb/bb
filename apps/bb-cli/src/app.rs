@@ -174,7 +174,7 @@ pub fn dispatch(args: &Cli) -> Result<(Value, bool)> {
         let Command::Findings(Findings::List(filter)) = cmd else {
             unreachable!();
         };
-        // Overlap git diff, reviewers loading, ADR cache, SQLite records, and untracked checks.
+        // Overlap git diff, reviewers loading, ADR cache, review records, and untracked checks.
         let need_untracked = target.mode.includes_working_tree();
         let (ctx_res, agents_res, adr_cache, untracked_files_res, records_res) =
             std::thread::scope(|s| {

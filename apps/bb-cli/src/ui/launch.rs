@@ -13,10 +13,9 @@ use std::{
 pub fn review(repo: &str, snap: &Value, name: Option<&str>) -> Result<()> {
     let target = data::target(repo, snap)?;
     let exe = env::current_exe()?;
-    let path = std::path::absolute(Db::path())?;
     let token = ticket(&target.scope(), "review")?;
     let mut cmd = Command::new(exe);
-    cmd.current_dir(repo).env("BB_DB", path).args([
+    cmd.current_dir(repo).args([
         "--ui-launch",
         &token,
         "review",
@@ -87,12 +86,9 @@ pub fn launch(repo: &str, snap: &Value, profile: &Agent, host: &Host) -> Result<
     let target = data::target(repo, snap)?;
     ensure!(hosts().contains(host), "Host changed or unavailable");
     let exe = env::current_exe()?;
-    let db = std::path::absolute(Db::path())?;
     let token = ticket(&target.scope(), "fix")?;
     let result = host
         .launch_command(repo)
-        .arg("/usr/bin/env")
-        .arg(format!("BB_DB={}", db.display()))
         .arg(exe)
         .args(["--ui-launch", &token])
         .args(arguments(snap, profile))

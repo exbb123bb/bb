@@ -1,7 +1,7 @@
 use crate::domain::{Agent, Context, Target, now};
-use crate::jobs::{JobLease, LeaseStatus};
+use crate::jobs::JobLease;
 use crate::{adr, git, reviewers::Reviewer};
-use anyhow::{Result, bail};
+use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -25,12 +25,11 @@ impl Job {
     }
 
     pub(super) fn check(&self, ctx: &Context) -> Result<()> {
-        match ctx.store.check_review_lease(&self.lease)? {
-            LeaseStatus::Active => Ok(()),
-            LeaseStatus::CancelRequested | LeaseStatus::TimedOut | LeaseStatus::Lost(_) => {
-                bail!("Cancelled or timed out")
-            }
-        }
+        ensure!(
+            ctx.store.check_review_lease(&self.lease)?,
+            "Cancelled or timed out"
+        );
+        Ok(())
     }
 }
 

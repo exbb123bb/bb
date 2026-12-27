@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -286,6 +286,8 @@ impl ConflictCache {
         lock_os.push(".lock");
         let lock_path = PathBuf::from(lock_os);
         let Ok(lock_file) = OpenOptions::new()
+            .mode(0o600)
+            .custom_flags(nix::libc::O_NOFOLLOW)
             .create(true)
             .read(true)
             .write(true)
@@ -294,7 +296,6 @@ impl ConflictCache {
         else {
             return;
         };
-        let _ = fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o600));
         if lock_file.lock().is_err() {
             return;
         }
@@ -329,17 +330,10 @@ fn now_unix_secs() -> u64 {
 }
 
 fn cache_path(main_path: &str) -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
-    let canonical = fs::canonicalize(main_path)
-        .ok()
-        .and_then(|p| p.to_str().map(str::to_owned))
-        .unwrap_or_else(|| main_path.to_owned());
-    let digest = crate::hex::encode(&Sha256::digest(canonical.as_bytes()));
-    Some(
-        PathBuf::from(home)
-            .join(".local/state/bb/worktree-conflicts")
-            .join(format!("{digest}.json")),
-    )
+    let git_dir = Path::new(main_path).join(".git");
+    git_dir
+        .is_dir()
+        .then(|| git_dir.join("bb-worktree-conflicts.json"))
 }
 
 fn hex_decode(hex: &str) -> Option<Vec<u8>> {
@@ -1680,6 +1674,7 @@ mod tests {
     #[test]
     fn order_worktrees_separates_prunable_and_missing_filters_and_prioritizes_selected() {
         let mk = |path: &str, branch: &str, prunable: bool| WorktreeInfo {
+            id: None,
             path: path.to_owned(),
             branch: Some(branch.to_owned()),
             head: Some("1".repeat(40)),

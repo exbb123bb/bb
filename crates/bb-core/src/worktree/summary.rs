@@ -1585,6 +1585,7 @@ mod tests {
     #[test]
     fn assess_merge_readiness_isolates_every_blocker_unavailable_warning_and_loading_state() {
         let wt = WorktreeInfo {
+            id: None,
             path: "/wt/feat".into(),
             branch: Some("feat".into()),
             head: Some("1111111".into()),
@@ -2126,6 +2127,7 @@ mod tests {
             config_hash: cfg_sig,
         }];
         let wt = WorktreeInfo {
+            id: None,
             path: wt_str.clone(),
             branch: Some("feat/rev".into()),
             head: Some(head.clone()),
@@ -2185,6 +2187,7 @@ mod tests {
             .unwrap();
         assert!(out.status.success());
         let new_wt = WorktreeInfo {
+            id: None,
             head: git::head(&wt_str),
             ..wt
         };
