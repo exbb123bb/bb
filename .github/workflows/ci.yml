@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  lint:
-    name: Lint & format
+  check:
+    name: Check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -35,20 +35,6 @@ jobs:
 
       - name: Lint Rust, JS, formatting, and Python
         run: npm run lint
-
-  test:
-    name: Test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7.0.1
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2.9.3
-
-      - uses: actions/setup-node@v7.2.0
-        with:
-          node-version: 24
 
       - name: Run Rust unit tests
         run: cargo test --locked --all-targets
