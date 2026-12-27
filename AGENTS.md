@@ -13,6 +13,6 @@ Read [README.md](README.md) before making changes and check matching ADRs under 
 
 ## Verification
 
-Run `npm ci` once in a fresh checkout, then run `npm run check` before finishing (CI runs the same checks). Run `npm run fix` for automatic Rust/JS/Markdown formatting fixes.
+Run the Cargo checks listed in [README.md](README.md#development) before finishing. CI runs the same checks. Run `cargo fmt --all` for Rust formatting. Use the desktop app’s [verification commands](apps/bb-ui/README.md#verify-on-macos) for desktop changes.
 
 Use isolated homes, repositories and databases, fake providers and recording hosts in tests. Exercise TUI changes through the PTY tests in `test/ui.py` and keep `docs/adr/` passing `bb adr check`.

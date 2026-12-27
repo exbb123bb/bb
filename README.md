@@ -304,24 +304,21 @@ The [schema](crates/bb-core/src/store/schema.sql) uses strict tables, foreign ke
 
 ## Development
 
-Run the full check suite (Rust formatting/clippy, JS/Python lint, Rust unit tests, black-box integration tests, PTY UI tests, and ADR checks; requires Node 24 and Python 3):
-
-```sh
-npm ci
-npm run check
-npm run fix
-```
-
-Or run Rust and test commands directly:
+From the repository root, run the same checks as CI:
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --workspace --locked --all-targets
 cargo build --locked
-node --test test/*.test.js
 ./target/debug/bb adr check
 ```
+
+The workspace tests require Git, Bash, and Python 3 for the PTY harness and a fake provider.
+Cargo runs the CLI integration tests in `apps/bb-cli/tests/` against the `bb` binary it
+builds for the suite. Run that suite alone with `cargo test -p bb-cli --test integration`.
+Run `cargo fmt --all` to apply Rust formatting. The desktop frontend's npm commands
+are in the [bbui guide](apps/bb-ui/README.md).
 
 ### Architecture
 

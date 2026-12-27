@@ -44,8 +44,12 @@ dependencies = [
  "bb-tui",
  "chrono",
  "clap",
+ "nix",
+ "regex",
+ "rusqlite",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "unicode-width",
 ]

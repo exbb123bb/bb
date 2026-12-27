@@ -1,4 +1,4 @@
-"""Exercise the CLI in a real PTY with the isolated bb.test.js fixture."""
+"""Exercise the CLI in a real PTY with the isolated Cargo integration fixture."""
 import fcntl
 import json
 import os
