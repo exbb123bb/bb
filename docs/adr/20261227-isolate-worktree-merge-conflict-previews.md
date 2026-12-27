@@ -2,7 +2,7 @@
 status: proposed
 date: 2026-12-27
 scope:
-  - apps/bb-cli/src/ui/worktrees/summary.rs
+  - crates/bb-core/src/worktree/summary.rs
 tags: [bb, worktree, security]
 author: agent:antigravity
 supersedes: []
