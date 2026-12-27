@@ -99,8 +99,14 @@ impl Agents {
         }
     }
 
-    pub fn send(&self, path: &str, prompt: String) -> Result<(), String> {
-        self.send_with(path, prompt, codex)
+    pub fn send(
+        &self,
+        path: &str,
+        prompt: String,
+        model: &str,
+        effort: &str,
+    ) -> Result<(), String> {
+        self.send_with(path, prompt, |path, id| codex(path, id, model, effort))
     }
 
     fn send_with(
@@ -333,7 +339,49 @@ fn worktree(path: &str) -> Result<PathBuf, String> {
         .map_err(|error| format!("Could not open worktree: {error}"))
 }
 
-fn codex(path: &Path, thread_id: Option<&str>) -> Command {
+#[derive(Deserialize, Serialize)]
+pub struct Model {
+    slug: String,
+    display_name: String,
+    visibility: String,
+    supported_reasoning_levels: Vec<Level>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Level {
+    effort: String,
+    description: String,
+}
+
+fn visible_models(bytes: &[u8]) -> Result<Vec<Model>, String> {
+    #[derive(Deserialize)]
+    struct Catalog {
+        models: Vec<Model>,
+    }
+    let mut catalog: Catalog =
+        serde_json::from_slice(bytes).map_err(|e| format!("Invalid Codex model catalog: {e}"))?;
+    catalog.models.retain(|model| model.visibility == "list");
+    if catalog.models.is_empty() {
+        return Err("Codex listed no available models.".into());
+    }
+    Ok(catalog.models)
+}
+
+pub fn models() -> Result<Vec<Model>, String> {
+    let output = Command::new("codex")
+        .args(["debug", "models"])
+        .output()
+        .map_err(|e| format!("Could not list Codex models: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "Could not list Codex models: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    visible_models(&output.stdout)
+}
+
+fn codex(path: &Path, thread_id: Option<&str>, model: &str, effort: &str) -> Command {
     let mut command = Command::new("codex");
     command.args([
         "-a",
@@ -343,8 +391,17 @@ fn codex(path: &Path, thread_id: Option<&str>) -> Command {
         "workspace-write",
         "--json",
     ]);
+    if thread_id.is_some() {
+        command.arg("resume");
+    }
+    if !model.is_empty() {
+        command.arg(format!("--model={model}"));
+    }
+    if !effort.is_empty() {
+        command.arg(format!("--effort={effort}"));
+    }
     if let Some(thread_id) = thread_id {
-        command.args(["resume", "--", thread_id]);
+        command.args(["--", thread_id]);
     }
     command
         .arg("-")
@@ -463,8 +520,34 @@ mod tests {
     }
 
     #[test]
+    fn catalog_excludes_hidden_models_and_keeps_model_specific_efforts() {
+        let models = visible_models(br#"{"models":[
+            {"slug":"internal","display_name":"Hidden","visibility":"hide","supported_reasoning_levels":[]},
+            {"slug":"sample","display_name":"Sample","visibility":"list",
+             "supported_reasoning_levels":[{"effort":"low","description":"Quick"}]}
+        ]}"#).unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].slug, "sample");
+        assert_eq!(models[0].supported_reasoning_levels[0].effort, "low");
+    }
+
+    #[test]
+    fn selections_apply_to_new_and_resumed_turns() {
+        for thread in [None, Some("thread-id")] {
+            let cmd = codex(Path::new("/tmp/tree"), thread, "sample", "high");
+            let args: Vec<_> = cmd
+                .get_args()
+                .map(|arg| arg.to_str().unwrap())
+                .take_while(|arg| *arg != "--")
+                .collect();
+            assert!(args.contains(&"--model=sample"));
+            assert!(args.contains(&"--effort=high"));
+        }
+    }
+
+    #[test]
     fn resume_uses_the_explicit_thread_and_workspace_sandbox() {
-        let command = codex(Path::new("/tmp/tree"), Some("thread-id"));
+        let command = codex(Path::new("/tmp/tree"), Some("thread-id"), "", "");
         let args: Vec<_> = command.get_args().collect();
         assert_eq!(
             args,

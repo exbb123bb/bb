@@ -235,6 +235,20 @@ small,
   padding: 14px 14px 0;
   box-shadow: 0 3px 16px #0000000a;
 }
+#composer footer {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+#composer select {
+  width: auto;
+  max-width: 100%;
+  margin: 0;
+  padding: 5px;
+  font-size: 12px;
+}
+#submit {
+  margin-left: auto;
+}
 #composer:focus-within {
   border-color: var(--tint);
 }

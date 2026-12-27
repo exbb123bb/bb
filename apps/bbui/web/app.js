@@ -64,6 +64,46 @@ let groups = [],
   refreshing = false,
   revision = 0;
 const drafts = new Map();
+const model = $("#model"),
+  effort = $("#effort");
+let models = [];
+function updateEfforts(value) {
+  const chosen = models.find((m) => m.slug === model.value);
+  const levels = chosen
+    ? chosen.supported_reasoning_levels
+    : models[0].supported_reasoning_levels.filter((level) =>
+        models.every((m) => m.supported_reasoning_levels.some((l) => l.effort === level.effort)),
+      );
+  effort.replaceChildren(new Option("Default effort", ""));
+  for (const level of levels) {
+    const option = new Option(
+      level.effort === "xhigh" ? "Extra high" : level.effort[0].toUpperCase() + level.effort.slice(1),
+      level.effort,
+    );
+    option.title = level.description;
+    effort.add(option);
+  }
+  if (levels.some((level) => level.effort === value)) effort.value = value;
+  effort.disabled = !levels.length;
+}
+function restoreChoices() {
+  if (!models.length) return;
+  const saved = localStorage.getItem("model:" + selected) || "";
+  model.value = models.some((m) => m.slug === saved) ? saved : "";
+  updateEfforts(saved === model.value ? localStorage.getItem("effort:" + selected) : "");
+}
+model.onchange = () => {
+  updateEfforts(effort.value);
+  localStorage.setItem("model:" + selected, model.value);
+  localStorage.setItem("effort:" + selected, effort.value);
+};
+effort.onchange = () => localStorage.setItem("effort:" + selected, effort.value);
+async function loadModels() {
+  models = await invoke("models");
+  for (const m of models) model.add(new Option(m.display_name, m.slug));
+  model.disabled = false;
+  restoreChoices();
+}
 const trees = () => groups.flatMap((g) => g.trees);
 const current = () => trees().find((t) => t.path === selected);
 const branch = (t) => t.branch || "Detached HEAD";
@@ -291,6 +331,7 @@ async function inspect() {
 async function select(path) {
   drafts.set(selected, editor.value);
   localStorage.selected = selected = path;
+  restoreChoices();
   editor.value = drafts.get(path) || "";
   view = "chat";
   file = "";
@@ -328,8 +369,9 @@ async function add() {
 }
 function newTree(repo) {
   if (!groups.length) return add();
-  $("select").replaceChildren(...groups.map((g) => new Option(g.name, g.repo)));
-  $("select").value = repo || groups.find((g) => g.trees.some((t) => t.path === selected))?.repo || groups[0].repo;
+  $("#create select").replaceChildren(...groups.map((g) => new Option(g.name, g.repo)));
+  $("#create select").value =
+    repo || groups.find((g) => g.trees.some((t) => t.path === selected))?.repo || groups[0].repo;
   $("input").value = "";
   dialog.showModal();
   $("input").focus();
@@ -337,7 +379,7 @@ function newTree(repo) {
 $("#create").onsubmit = async (e) => {
   e.preventDefault();
   const branch = $("input").value,
-    repo = $("select").value;
+    repo = $("#create select").value;
   dialog.close();
   try {
     const path = await invoke("create", { repo, branch });
@@ -355,7 +397,7 @@ $("#composer").onsubmit = async (e) => {
   try {
     if (session?.running) await invoke("stop", { path });
     else {
-      await invoke("send", { path, prompt });
+      await invoke("send", { path, prompt, model: model.value, effort: effort.value });
       drafts.delete(path);
       if (path === selected && editor.value === prompt) editor.value = "";
     }
@@ -411,6 +453,11 @@ document.addEventListener("keydown", (e) => {
   }
 });
 layout();
+loadModels()
+  .catch(fail)
+  .finally(() => {
+    $("#submit").disabled = false;
+  });
 refresh().catch(fail);
 setInterval(() => poll().catch(fail), 1200);
 window.addEventListener("focus", () => refresh().catch(fail));

@@ -162,9 +162,19 @@ async fn rex(state: State<'_, App>, path: String) -> Reply<()> {
     background(move || workspace::open(&path)).await
 }
 #[tauri::command]
-fn send(state: State<App>, path: String, prompt: String) -> Reply<()> {
+async fn models() -> Reply<Vec<agent::Model>> {
+    background(agent::models).await
+}
+#[tauri::command]
+fn send(
+    state: State<App>,
+    path: String,
+    prompt: String,
+    model: String,
+    effort: String,
+) -> Reply<()> {
     state.check(&path)?;
-    state.agents.send(&path, prompt)
+    state.agents.send(&path, prompt, &model, &effort)
 }
 #[tauri::command]
 fn stop(state: State<App>, path: String) -> Reply<()> {
@@ -257,8 +267,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            catalog, register, forget, create, inspect, diff, decide, rex, send, stop, activity,
-            reviews
+            catalog, register, forget, create, inspect, diff, decide, rex, models, send, stop,
+            activity, reviews
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event
