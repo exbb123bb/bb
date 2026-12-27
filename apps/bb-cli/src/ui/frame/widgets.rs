@@ -269,7 +269,11 @@ impl Frame {
         label: &str,
         label_color: crossterm::style::Color,
     ) -> Option<usize> {
-        let k = key.to_string();
+        let k = match key {
+            ' ' => "Space".to_owned(),
+            '\n' => "Enter".to_owned(),
+            _ => key.to_string(),
+        };
         let total = k.width() + 1 + label.width();
         if x + total > max_x {
             return None;

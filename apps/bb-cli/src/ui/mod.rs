@@ -42,7 +42,7 @@ fn s(v: &Value) -> &str {
 #[derive(Clone, Debug, Default)]
 struct NavState {
     mode: usize,
-    filter: String,
+    excluded: std::collections::HashSet<String>,
     finding: Option<(String, String)>,
     offset: usize,
     detail: bool,

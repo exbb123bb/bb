@@ -1,55 +1,64 @@
 use super::*;
 
-pub(super) struct HeaderActions<'a> {
-    hints: [(char, &'a str, crossterm::style::Color); 4],
-    fix: String,
-    queued: bool,
-}
-
-impl<'a> HeaderActions<'a> {
-    pub(super) fn new(ui: &'a Ui) -> Self {
-        let filtered = !ui.review.filter.is_empty();
-        let queued = MODES
-            .iter()
-            .map(|m| crate::fix::queued(items(&ui.snapshot.comparison(*m)["findings"])).len())
-            .sum::<usize>();
-        Self {
-            hints: [
-                ('?', "Actions", MUTED),
-                (
-                    'V',
-                    if filtered {
-                        &ui.review.filter
-                    } else {
-                        "Filter"
-                    },
-                    if filtered { TEXT } else { MUTED },
-                ),
-                ('J', "Jobs", MUTED),
-                ('r', if filtered { "Re-run" } else { "Run all" }, TEXT),
-            ],
-            fix: if queued > 0 {
-                format!("Fix queued ({queued})")
+pub(super) fn reviewers(f: &mut Frame, ui: &Ui, top: usize) -> usize {
+    let jobs = ui.jobs();
+    let selected = jobs
+        .iter()
+        .filter(|j| !ui.review.excluded.contains(j.name))
+        .count();
+    let focus = ui.review.reviewers;
+    let color = if focus { BLUE } else { MUTED };
+    f.key_hint((2, 0), f.w, '?', "Actions", MUTED);
+    let mut x = 13;
+    for (key, label) in [
+        ('b', format!("Reviewers {selected}/{}", jobs.len())),
+        ('m', MODES[ui.review.mode].as_str().into()),
+        ('r', "Run selected".into()),
+        (
+            'B',
+            if ui.review.collapsed {
+                "Expand"
             } else {
-                "Fix".into()
-            },
-            queued: queued > 0,
-        }
-    }
-
-    pub(super) fn draw(&self, f: &mut Frame, y: usize, mut x: usize, max_x: usize) {
-        f.surface(Plain);
-        for &(key, label, color) in &self.hints {
-            if let Some(next_x) = f.key_hint((x, y), max_x, key, label, color) {
-                x = next_x + 2;
-            } else {
-                break;
+                "Collapse"
             }
-        }
-        if self.queued {
-            f.accent_pill((x, y), max_x, 'v', &self.fix);
-        } else {
-            f.key_hint((x, y), max_x, 'v', &self.fix, MUTED);
+            .into(),
+        ),
+    ] {
+        if let Some(end) = f.key_hint((x, 0), f.w, key, &label, color) {
+            x = end + 2;
         }
     }
+    let n = if ui.review.collapsed {
+        0
+    } else {
+        jobs.len().min(f.h.saturating_sub(top + 8)).min(7)
+    };
+    let start = ui.review.cursor.saturating_sub(n / 2).min(jobs.len() - n);
+    for (i, j) in jobs.into_iter().enumerate().skip(start).take(n) {
+        let y = top + i - start;
+        let active = focus && i == ui.review.cursor;
+        let check = if ui.review.excluded.contains(j.name) {
+            "[ ]"
+        } else {
+            "[✓]"
+        };
+        let (label, action, tint) = job_row(j);
+        f.row_indicator(0, y, active, focus, None);
+        f.bold(active);
+        f.line(2, y, 3, check, color, None);
+        f.line_ellipsis(
+            6,
+            y,
+            f.w.saturating_sub(17),
+            &label,
+            if active { TEXT } else { MUTED },
+            None,
+        );
+        f.bold(false);
+        let action_x = f.w.saturating_sub(9);
+        f.add_hit(0, action_x, y, Hit::Reviewer(i));
+        f.add_hit(action_x, f.w, y, Hit::ReviewerAction(i));
+        f.line(action_x, y, 8, action, tint, None);
+    }
+    top + n
 }

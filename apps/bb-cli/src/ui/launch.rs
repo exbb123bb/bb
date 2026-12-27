@@ -10,7 +10,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-pub fn review(repo: &str, snap: &Value, name: Option<&str>) -> Result<()> {
+pub fn review(repo: &str, snap: &Value, names: &[&str], force: bool) -> Result<()> {
     let target = data::target(repo, snap)?;
     let exe = env::current_exe()?;
     let token = ticket(&target.scope(), "review")?;
@@ -25,9 +25,10 @@ pub fn review(repo: &str, snap: &Value, name: Option<&str>) -> Result<()> {
         "--scope",
         &target.scope(),
     ]);
-    if let Some(name) = name {
-        cmd.args(["--force", "--", name]);
+    if force {
+        cmd.arg("--force");
     }
+    cmd.arg("--").args(names);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

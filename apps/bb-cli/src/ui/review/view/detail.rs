@@ -163,11 +163,7 @@ pub(super) fn draw(f: &mut Frame, ui: &mut Ui, footer: usize) {
         let has_reviewers = MODES
             .iter()
             .any(|m| !items(&ui.snapshot.comparison(*m)["reviewers"]).is_empty());
-        if !ui.snapshot.is_loading()
-            && ui.review.filter.is_empty()
-            && has_valid_comparison
-            && !has_reviewers
-        {
+        if !ui.snapshot.is_loading() && has_valid_comparison && !has_reviewers {
             draw_no_reviewers(f, pane_w, pane_h);
             return;
         }
@@ -196,13 +192,7 @@ pub(super) fn draw(f: &mut Frame, ui: &mut Ui, footer: usize) {
                 .iter()
                 .any(|v| v["ran"] == true && v["stale"] == true)
         });
-        let (title, subtitle, color) = if !ui.review.filter.is_empty() {
-            (
-                "No matching findings".to_owned(),
-                "No findings for this reviewer · V filter".to_owned(),
-                MUTED,
-            )
-        } else if let Some((mode, tracked, reviewed)) = current_comp {
+        let (title, subtitle, color) = if let Some((mode, tracked, reviewed)) = current_comp {
             if reviewed > 0 {
                 let noun = if reviewed == 1 { "file" } else { "files" };
                 (
@@ -210,7 +200,7 @@ pub(super) fn draw(f: &mut Frame, ui: &mut Ui, footer: usize) {
                         "✓ Clean review · {} · {reviewed} tracked {noun} reviewed",
                         mode.as_str()
                     ),
-                    "No findings · r run all · V filter".to_owned(),
+                    "No findings · r run selected".to_owned(),
                     SUCCESS,
                 )
             } else if tracked > 0 {
@@ -222,14 +212,14 @@ pub(super) fn draw(f: &mut Frame, ui: &mut Ui, footer: usize) {
             } else {
                 (
                     format!("✓ Clean review · {}", mode.as_str()),
-                    "No findings · r run all · V filter".to_owned(),
+                    "No findings · r run selected".to_owned(),
                     SUCCESS,
                 )
             }
         } else if has_stale {
             (
                 "Review out of date".to_owned(),
-                "Changes since last review · r run all · V filter".to_owned(),
+                "Changes since last review · r run selected".to_owned(),
                 AMBER,
             )
         } else if ui.snapshot.is_loading() {

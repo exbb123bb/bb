@@ -55,6 +55,8 @@ use Surface::Selected;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit {
+    Reviewer(usize),
+    ReviewerAction(usize),
     Tab(Tab),
     Row(usize),
     Line(usize),

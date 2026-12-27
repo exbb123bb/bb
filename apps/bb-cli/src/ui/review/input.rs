@@ -5,42 +5,52 @@ impl Ui {
     fn enter(&mut self) -> Result<bool> {
         let i = self.review.pos;
         match self.review.panel {
+            Panel::List if self.review.reviewers => {
+                let jobs = self.jobs();
+                let job = jobs.get(self.review.cursor).context("No reviewers")?;
+                let snap = self.snapshot.comparison(job.mode);
+                if let Some(id) = job.id {
+                    data::cancel(self.repo(), snap, id)?;
+                    self.message = "Cancelled".into();
+                } else {
+                    launch::review(self.repo(), snap, &[job.name], true)?;
+                    self.message = "Review requested".into();
+                }
+                self.refresh();
+                return Ok(false);
+            }
             Panel::List => return self.action('e'),
             Panel::Actions => {
                 self.review.panel = Panel::List;
                 return self.action(ACTIONS[i].0);
             }
             Panel::Modes => {
+                let selected: Vec<_> = self
+                    .jobs()
+                    .into_iter()
+                    .map(|j| j.name.to_owned())
+                    .filter(|n| !self.review.excluded.contains(n))
+                    .collect();
+                ensure!(!selected.is_empty(), "Select at least one reviewer");
+                let target = self.snapshot.comparison(MODES[i]);
+                ensure!(!target["error"].is_string(), "{}", s(&target["error"]));
+                let names: Vec<_> = items(&target["reviewers"])
+                    .iter()
+                    .map(|row| s(&row["name"]))
+                    .filter(|n| selected.iter().any(|name| name == n))
+                    .collect();
+                ensure!(
+                    !names.is_empty(),
+                    "No selected reviewers available for this comparison"
+                );
+                launch::review(self.repo(), target, &names, false)?;
                 self.review.mode = i;
-                launch::review(
-                    self.repo(),
-                    self.snap(),
-                    (!self.review.filter.is_empty()).then_some(&self.review.filter),
-                )?;
+                self.review.cursor = 0;
                 self.message = "Review requested".into();
                 self.refresh();
             }
-            Panel::Filter => {
-                self.review.filter = self.review.choices[i].clone();
-                self.rebuild();
-                self.review.offset = 0;
-            }
             Panel::Queues => {
                 self.preview(self.review.queue_modes[i])?;
-                return Ok(false);
-            }
-            Panel::Jobs => {
-                let jobs = self.jobs();
-                let job = jobs.get(i).context("No reviewers")?;
-                let snap = self.snapshot.comparison(job.mode);
-                if let Some(id) = job.id {
-                    data::cancel(self.repo(), snap, id)?;
-                    self.message = "Cancelled".into();
-                } else {
-                    launch::review(self.repo(), snap, Some(job.name))?;
-                    self.message = "Review requested".into();
-                }
-                self.refresh();
                 return Ok(false);
             }
             Panel::Preview | Panel::Coverage => return Ok(false),
@@ -66,6 +76,8 @@ impl Ui {
         }
         self.review.pos = 0;
         match c {
+            'j' => self.move_by(1),
+            'k' => self.move_by(-1),
             'p' => {
                 if let Some(prev) = self.prev_repo.clone() {
                     self.switch_worktree(&prev)?;
@@ -78,27 +90,46 @@ impl Ui {
                 return Ok(true);
             }
             '?' => self.review.panel = Panel::Actions,
-            'V' => {
-                self.review.choices = vec![String::new()];
-                for m in MODES {
-                    let snap = self.snapshot.comparison(m);
-                    for name in items(&snap["reviewers"])
-                        .iter()
-                        .map(|r| s(&r["name"]))
-                        .chain(items(&snap["findings"]).iter().map(|r| s(&r["reviewer"])))
-                    {
-                        if !self.review.choices.iter().any(|n| n == name) {
-                            self.review.choices.push(name.into());
-                        }
+            'b' => {
+                self.review.reviewers = true;
+                self.review.detail = false;
+                self.review.collapsed = false;
+            }
+            'B' => {
+                self.review.collapsed = !self.review.collapsed;
+                self.review.reviewers = false;
+            }
+            'm' => {
+                for _ in MODES {
+                    self.review.mode = (self.review.mode + 1) % MODES.len();
+                    if !self.snap()["error"].is_string() {
+                        break;
                     }
                 }
-                self.review.panel = Panel::Filter;
+                self.review.cursor = 0;
             }
-            'J' => self.review.panel = Panel::Jobs,
+            ' ' | 'A' if self.review.reviewers => {
+                let names: Vec<_> = self.jobs().iter().map(|j| j.name.to_owned()).collect();
+                let excluded = &mut self.review.excluded;
+                if c == 'A' {
+                    let all = names.iter().all(|n| !excluded.contains(n));
+                    for n in names {
+                        if all {
+                            excluded.insert(n);
+                        } else {
+                            excluded.remove(&n);
+                        }
+                    }
+                } else if let Some(n) = names.get(self.review.cursor)
+                    && !excluded.remove(n)
+                {
+                    excluded.insert(n.clone());
+                }
+            }
             'w' => self.review.panel = Panel::Coverage,
             'r' => {
                 self.review.panel = Panel::Modes;
-                self.review.pos = if self.snap()["error"].is_string() {
+                self.review.mode = if self.snap()["error"].is_string() {
                     MODES
                         .iter()
                         .position(|m| !self.snapshot.comparison(*m)["error"].is_string())
@@ -106,6 +137,7 @@ impl Ui {
                 } else {
                     self.review.mode
                 };
+                self.review.pos = self.review.mode;
             }
             'u' => {
                 self.review.cached = None;
@@ -154,6 +186,7 @@ impl Ui {
                 self.message = "Editing".into();
             }
             'e' => {
+                self.review.reviewers = false;
                 self.review.offset = 0;
                 if self.review.excerpt.take().is_none() {
                     let row = self.row()?;
@@ -222,9 +255,21 @@ impl Ui {
                             return Ok(false);
                         }
                         match hit {
+                            Some(Hit::ReviewerAction(i)) => {
+                                self.action('b')?;
+                                self.review.cursor = i;
+                                K::Enter
+                            }
+                            Some(Hit::Reviewer(i)) => {
+                                self.action('b')?;
+                                self.review.cursor = i;
+                                return self.action(' ');
+                            }
+                            Some(Hit::Key('\n')) => K::Enter,
                             Some(Hit::Key(c)) => return self.action(c),
                             Some(Hit::Back) => K::Esc,
                             Some(Hit::Row(i)) if self.review.panel == Panel::List => {
+                                self.review.reviewers = false;
                                 self.select(i);
                                 return Ok(false);
                             }
@@ -237,6 +282,10 @@ impl Ui {
                     }
                     Mouse::ScrollDown | Mouse::ScrollUp if !self.review.editing() => {
                         if self.review.panel == Panel::List {
+                            self.review.reviewers = matches!(
+                                frame.hit(x, y),
+                                Some(Hit::Reviewer(_) | Hit::ReviewerAction(_))
+                            );
                             self.review.detail = frame.detail(x, y);
                         }
                         self.move_by(if mouse.kind == Mouse::ScrollDown {
@@ -270,11 +319,20 @@ impl Ui {
             K::Up | K::Char('k') => self.move_by(-1),
             K::PageDown => self.move_by(8),
             K::PageUp => self.move_by(-8),
-            K::Tab if self.review.panel == Panel::List => self.review.detail = !self.review.detail,
+            K::Tab if self.review.panel == Panel::List => {
+                if self.review.reviewers {
+                    self.review.reviewers = false;
+                } else if self.review.detail {
+                    return self.action('b');
+                } else {
+                    self.review.detail = true;
+                }
+            }
             K::Tab if self.review.panel == Panel::Preview => return self.action('h'),
             K::Tab => self.move_by(1),
             K::Enter => return self.enter(),
             K::Esc => {
+                self.review.reviewers = false;
                 self.review.panel = Panel::List;
                 self.review.detail = false;
                 self.review.pos = 0;
@@ -332,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn capital_v_deduplicates_reviewers_across_modes() {
+    fn reviewer_selection_preserves_combined_findings() {
         let mut ui = Ui::default();
         ui.accept(Snapshot::fixture(json!({
             "branchName": "feat",
@@ -353,9 +411,15 @@ mod tests {
             h: 20,
             ..Frame::default()
         };
-        ui.review_input(key(K::Char('V')), &f).unwrap();
-        assert!(ui.review.panel == Panel::Filter);
-        assert_eq!(ui.review.choices, ["", "alpha", "beta", "gamma"]);
+        for c in ['b', ' '] {
+            ui.review_input(key(K::Char(c)), &f).unwrap();
+        }
+        assert!(ui.review.excluded.contains("alpha"));
+        assert_eq!(ui.review.rows.len(), 2);
+        ui.action('A').unwrap();
+        assert!(ui.review.excluded.is_empty());
+        ui.action('A').unwrap();
+        assert_eq!(ui.review.excluded.len(), 2);
     }
 
     #[test]
