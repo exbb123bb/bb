@@ -23,6 +23,11 @@ Use a Cargo workspace with `bb-cli` and `bb-core`. Keep command parsing, dispatc
 output, and the terminal interface in `bb-cli`, with shared operations in
 `bb-core`. Build a single `bb` executable that runs the terminal interface
 through `bb ui`.
+
+Compute worktree summaries and merge readiness in `bb-core`. Keep host-specific
+launch flags in its host adapters. The CLI owns the child arguments, terminal
+path escaping and relative-time formatting.
+
 Keep the Tauri desktop package under `apps/bb-ui` with its own lockfile and
 continue to invoke `bb --json` for domain operations.
 

@@ -86,34 +86,16 @@ pub fn fallback(snap: &Value, profile: &Agent) -> String {
 pub fn launch(repo: &str, snap: &Value, profile: &Agent, host: &Host) -> Result<String> {
     let target = data::target(repo, snap)?;
     ensure!(hosts().contains(host), "Host changed or unavailable");
-    let mut cmd = match host {
-        Host::Rex(block) => {
-            let mut c = Command::new("rex");
-            if let Some(id) = block {
-                c.args(["run", "--block", id, "--split", "right"]);
-            } else {
-                c.arg("new");
-            }
-            c.args(["--autostart=false", "--shell=none"]);
-            c
-        }
-        Host::Herdr => {
-            let mut c = Command::new("hc");
-            c.args(["run", "--bg", "--outlive-parent", "--no-notify"]);
-            c
-        }
-    };
     let exe = env::current_exe()?;
     let db = std::path::absolute(Db::path())?;
     let token = ticket(&target.scope(), "fix")?;
-    let result = cmd
-        .current_dir(repo)
-        .args(["--cwd", repo, "--json", "--", "/usr/bin/env"])
+    let result = host
+        .launch_command(repo)
+        .arg("/usr/bin/env")
         .arg(format!("BB_DB={}", db.display()))
         .arg(exe)
         .args(["--ui-launch", &token])
         .args(arguments(snap, profile))
-        .stdin(Stdio::null())
         .output();
     let out = match result {
         Ok(out) => out,

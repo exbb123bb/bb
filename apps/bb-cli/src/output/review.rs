@@ -1,6 +1,6 @@
 use super::text;
 use crate::findings::items;
-use bb_core::terminal::sanitize_terminal_path;
+use crate::terminal::sanitize_terminal_path;
 use serde_json::Value;
 use std::io::{self, Write};
 

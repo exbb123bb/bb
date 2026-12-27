@@ -3,7 +3,7 @@ use super::{
     shorten_home,
     summary::{
         ActivitySource, MergeReadiness, Metric, ReviewFreshness, WorktreeSummary,
-        assess_merge_readiness, format_relative_time,
+        assess_merge_readiness,
     },
 };
 use crate::{
@@ -1108,6 +1108,23 @@ impl WorktreeManager {
     }
 }
 
+fn format_relative_time(ts_secs: u64, now_secs: u64) -> String {
+    let diff = now_secs.saturating_sub(ts_secs);
+    if diff < 60 {
+        "just now".to_owned()
+    } else if diff < 3_600 {
+        format!("{}m ago", diff / 60)
+    } else if diff < 86_400 {
+        format!("{}h ago", diff / 3_600)
+    } else if diff < 86_400 * 30 {
+        format!("{}d ago", diff / 86_400)
+    } else if diff < 86_400 * 365 {
+        format!("{}mo ago", diff / (86_400 * 30))
+    } else {
+        format!("{}y ago", diff / (86_400 * 365))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{
@@ -1143,6 +1160,19 @@ mod tests {
             target_untracked_collisions: Metric::Available(Vec::new()),
             policy_issue: Metric::Available(None),
         }
+    }
+
+    #[test]
+    fn format_relative_time_covers_all_buckets_and_future_skew() {
+        let now = 1_700_000_000;
+        assert_eq!(format_relative_time(now + 10, now), "just now");
+        assert_eq!(format_relative_time(now - 59, now), "just now");
+        assert_eq!(format_relative_time(now - 60, now), "1m ago");
+        assert_eq!(format_relative_time(now - 3_599, now), "59m ago");
+        assert_eq!(format_relative_time(now - 3_600, now), "1h ago");
+        assert_eq!(format_relative_time(now - 86_400, now), "1d ago");
+        assert_eq!(format_relative_time(now - 86_400 * 30, now), "1mo ago");
+        assert_eq!(format_relative_time(now - 86_400 * 365, now), "1y ago");
     }
 
     #[test]

@@ -15,5 +15,4 @@ pub mod review;
 pub mod reviewers;
 pub mod status;
 pub mod store;
-pub mod terminal;
 pub mod worktree;

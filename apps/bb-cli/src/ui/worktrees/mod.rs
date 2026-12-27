@@ -4,7 +4,6 @@ mod includes;
 mod input;
 mod merge;
 mod remove;
-mod summary;
 mod view;
 
 use crate::{
@@ -15,6 +14,7 @@ use crate::{
     worktree::{
         self, RepoContext,
         list::{BranchCandidate, BranchKind, WorktreeInfo},
+        summary,
     },
 };
 use anyhow::Result;

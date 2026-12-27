@@ -8,6 +8,7 @@ pub mod merge;
 pub mod open;
 pub mod remove;
 pub mod status;
+pub mod summary;
 pub mod target;
 
 use crate::error::{CodedError, ErrorCode};

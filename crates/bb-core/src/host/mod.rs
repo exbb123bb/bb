@@ -15,6 +15,31 @@ pub enum Host {
 }
 
 impl Host {
+    /// Prepare a command that runs the appended program in the selected checkout.
+    pub fn launch_command(&self, repo: &str) -> Command {
+        let mut cmd = match self {
+            Host::Rex(block) => {
+                let mut c = Command::new("rex");
+                if let Some(id) = block {
+                    c.args(["run", "--block", id, "--split", "right"]);
+                } else {
+                    c.arg("new");
+                }
+                c.args(["--autostart=false", "--shell=none"]);
+                c
+            }
+            Host::Herdr => {
+                let mut c = Command::new("hc");
+                c.args(["run", "--bg", "--outlive-parent", "--no-notify"]);
+                c
+            }
+        };
+        cmd.current_dir(repo)
+            .args(["--cwd", repo, "--json", "--"])
+            .stdin(Stdio::null());
+        cmd
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             Self::Rex(Some(_)) => "Rex split right",

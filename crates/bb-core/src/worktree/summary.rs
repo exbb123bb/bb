@@ -127,7 +127,7 @@ pub struct WorktreeSummary {
     pub review_match: Option<Metric<ReviewMatch>>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Default for WorktreeSummary {
     fn default() -> Self {
         Self {
@@ -351,24 +351,7 @@ pub(crate) fn parse_merge_tree_z(
     }
 }
 
-pub fn format_relative_time(ts_secs: u64, now_secs: u64) -> String {
-    let diff = now_secs.saturating_sub(ts_secs);
-    if diff < 60 {
-        "just now".to_owned()
-    } else if diff < 3_600 {
-        format!("{}m ago", diff / 60)
-    } else if diff < 86_400 {
-        format!("{}h ago", diff / 3_600)
-    } else if diff < 86_400 * 30 {
-        format!("{}d ago", diff / 86_400)
-    } else if diff < 86_400 * 365 {
-        format!("{}mo ago", diff / (86_400 * 30))
-    } else {
-        format!("{}y ago", diff / (86_400 * 365))
-    }
-}
-
-pub fn build_activity(
+fn build_activity(
     commit: Option<&CommitInfo>,
     dirty_mtime: Option<u64>,
     review: &Metric<ReviewSummary>,
@@ -574,7 +557,7 @@ fn read_worktree_numstat(dir: &Path) -> Option<(usize, usize)> {
     any_ok.then_some((add, del))
 }
 
-pub fn inspect_git_changes(path: &str) -> (Metric<GitChanges>, Option<u64>) {
+fn inspect_git_changes(path: &str) -> (Metric<GitChanges>, Option<u64>) {
     let dir = Path::new(path);
     if !dir.is_dir() {
         return (Metric::Unavailable("Directory missing".into()), None);
@@ -644,7 +627,7 @@ pub fn load_commit_info(
     map
 }
 
-pub fn branch_divergence(
+fn branch_divergence(
     main_path: &Path,
     wt: &WorktreeInfo,
     base_ref: Option<&BaseRef>,
@@ -728,7 +711,7 @@ pub fn branch_divergence(
 
 /// Verify stored review records against the live comparison diff hash and active reviewer
 /// configuration, matching the Review tab's freshness rules.
-pub fn verify_review_records(
+fn verify_review_records(
     wt: &WorktreeInfo,
     agent: Option<&Agent>,
     target_ref: Option<&BaseRef>,
@@ -889,7 +872,7 @@ fn repo_objects_dir(main_path: &Path) -> Option<std::path::PathBuf> {
 
 /// Predict merge conflicts inside an owner-only (`0700`) disposable bare Git directory so
 /// repository merge drivers never execute and no objects are written to the source repository.
-pub fn predict_merge_conflicts(
+fn predict_merge_conflicts(
     main_path: &Path,
     target_ref: Option<&BaseRef>,
     wt: &WorktreeInfo,
@@ -1449,19 +1432,6 @@ mod tests {
             parse_merge_tree_z(Some(129), b"", b"error: unknown option `write-tree'\n"),
             Metric::Unavailable("error: unknown option `write-tree'".into())
         );
-    }
-
-    #[test]
-    fn format_relative_time_covers_all_buckets_and_future_skew() {
-        let now = 1_700_000_000;
-        assert_eq!(format_relative_time(now + 10, now), "just now");
-        assert_eq!(format_relative_time(now - 59, now), "just now");
-        assert_eq!(format_relative_time(now - 60, now), "1m ago");
-        assert_eq!(format_relative_time(now - 3_599, now), "59m ago");
-        assert_eq!(format_relative_time(now - 3_600, now), "1h ago");
-        assert_eq!(format_relative_time(now - 86_400, now), "1d ago");
-        assert_eq!(format_relative_time(now - 86_400 * 30, now), "1mo ago");
-        assert_eq!(format_relative_time(now - 86_400 * 365, now), "1y ago");
     }
 
     #[test]
