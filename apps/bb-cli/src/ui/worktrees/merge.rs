@@ -412,6 +412,7 @@ mod tests {
         );
         let out = frame.render_text();
         assert!(out.contains("Merge worktree?"));
+        assert!(out.contains("Removal deletes local reviews, findings and notes."));
         assert!(out.contains("feat/a → main"));
 
         st.block_reason = Some("Worktree is locked".into());

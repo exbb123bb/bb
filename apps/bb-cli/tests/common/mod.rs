@@ -14,7 +14,7 @@ pub struct Repo {
     root: PathBuf,
     pub home: PathBuf,
     pub path: PathBuf,
-    pub db: PathBuf,
+    pub settings: PathBuf,
     bin: PathBuf,
     _temp: TempDir,
 }
@@ -28,12 +28,12 @@ impl Repo {
         let bin = home.join("bin");
         fs::create_dir_all(&bin).unwrap();
         fs::create_dir(&path).unwrap();
-        let db = home.join("reviews.sqlite");
+        let settings = path.join(".bb/settings.json");
         let repo = Self {
             root,
             home,
             path,
-            db,
+            settings,
             bin,
             _temp: temp,
         };
@@ -61,7 +61,6 @@ impl Repo {
             .env_clear()
             .env("HOME", &self.home)
             .env("PATH", path)
-            .env("BB_DB", &self.db)
             .env("LC_ALL", "C")
             .env(
                 "GIT_CONFIG_GLOBAL",

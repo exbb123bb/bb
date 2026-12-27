@@ -49,6 +49,10 @@ pub fn dispatch(args: &Cli) -> Result<(Value, bool)> {
         ensure!(!args.json, "--json requires --headless for bb fix run");
     }
     let repo = git::repo()?;
+    if let Command::Init = cmd {
+        let id = crate::store::initialize_worktree(&repo)?;
+        return ok(json!({"path":std::path::Path::new(&repo).join(".bb"),"id":id}));
+    }
     if let Command::Ui { follow_worktree } = cmd {
         ensure!(
             !args.json && args.mode.is_none() && args.scope.is_none() && args.ui_launch.is_none(),
@@ -174,7 +178,7 @@ pub fn dispatch(args: &Cli) -> Result<(Value, bool)> {
         let Command::Findings(Findings::List(filter)) = cmd else {
             unreachable!();
         };
-        // Overlap git diff, reviewers loading, ADR cache, SQLite records, and untracked checks.
+        // Overlap git diff, reviewers loading, ADR cache, review records, and untracked checks.
         let need_untracked = target.mode.includes_working_tree();
         let (ctx_res, agents_res, adr_cache, untracked_files_res, records_res) =
             std::thread::scope(|s| {
@@ -238,7 +242,7 @@ pub fn dispatch(args: &Cli) -> Result<(Value, bool)> {
             );
             ensure!(
                 !agents.is_empty(),
-                "No reviewers installed. Add a Markdown file with `ai-review: reviewer` frontmatter to a repo (.claude/agents/, .codex/agents/, .agents/agents/) or global (~/.claude/agents/, ~/.codex/agents/, ~/.gemini/config/agents/) agents directory."
+                "No reviewers installed. Add a Markdown file with `ai-review: reviewer` frontmatter to a project directory (.claude/agents/, .codex/agents/, .agents/agents/) or a user directory (~/.claude/agents/, ~/.codex/agents/, ~/.gemini/config/agents/)."
             );
             let selected = agents
                 .iter()

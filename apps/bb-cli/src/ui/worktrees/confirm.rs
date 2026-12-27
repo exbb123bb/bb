@@ -2,7 +2,7 @@ use super::shorten_home;
 use super::summary::{self, Metric, WorktreeSummary};
 use crate::{
     store::Db,
-    ui::view::{Frame, MUTED, TEXT},
+    ui::view::{AMBER, Frame, MUTED, TEXT},
     worktree::{self, RepoContext, list::WorktreeInfo},
 };
 use anyhow::{Context, Result};
@@ -97,6 +97,17 @@ pub(super) fn draw_worktree_summary(
             (format!("Unavailable ({reason})"), "Unavailable".to_owned())
         }
     };
+
+    if !wt.main && f.h > 4 {
+        f.line_ellipsis(
+            2,
+            2,
+            w.saturating_sub(4),
+            "Removal deletes local reviews, findings and notes.",
+            AMBER,
+            None,
+        );
+    }
 
     let info = [
         (first_label, first_value),

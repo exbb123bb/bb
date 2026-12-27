@@ -35,6 +35,7 @@ pub(crate) fn write_output(
         return writeln!(out, "{v}");
     }
     match command {
+        Command::Init => writeln!(out, "{} · {}", text(&v["path"]), text(&v["id"])),
         Command::Worktree(w) => worktree::print(w, v, out, err),
         Command::Adr(a) => adr::print(&a.command, v, out, err),
         Command::Status { .. } => review::print_status(v, out),

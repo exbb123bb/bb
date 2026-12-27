@@ -253,7 +253,7 @@ fn list_includes_fast(main: &Path, rules: &[IncludeRule]) -> Result<Vec<String>>
     let has_anchored_file_rule = rules.iter().any(|r| !r.dir_only && r.anchored);
 
     for entry in String::from_utf8_lossy(&ls_out.stdout).split('\0') {
-        if entry.is_empty() {
+        if entry.is_empty() || Path::new(entry).starts_with(".bb") {
             continue;
         }
         if let Some(dir) = entry.strip_suffix('/') {
@@ -428,7 +428,7 @@ pub fn list_includes(main: &Path) -> Result<Option<Vec<String>>> {
 
     let files = String::from_utf8_lossy(&output.stdout)
         .split('\0')
-        .filter(|entry| !entry.is_empty())
+        .filter(|entry| !entry.is_empty() && !Path::new(entry).starts_with(".bb"))
         .map(str::to_owned)
         .collect();
     Ok(Some(files))

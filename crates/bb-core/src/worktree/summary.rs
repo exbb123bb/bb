@@ -1222,7 +1222,7 @@ pub fn assess_merge_readiness(
                 }
             }
             Metric::Unavailable(reason) => {
-                unavailables.push(format!("Review DB unavailable ({reason})"));
+                unavailables.push(format!("Review state unavailable ({reason})"));
             }
         }
         match &sum.divergence {
@@ -1585,6 +1585,7 @@ mod tests {
     #[test]
     fn assess_merge_readiness_isolates_every_blocker_unavailable_warning_and_loading_state() {
         let wt = WorktreeInfo {
+            id: None,
             path: "/wt/feat".into(),
             branch: Some("feat".into()),
             head: Some("1111111".into()),
@@ -1809,12 +1810,12 @@ mod tests {
 
         // Individual unavailable states
         let unavail_db = WorktreeSummary {
-            review: Metric::Unavailable("db locked".into()),
+            review: Metric::Unavailable("cannot read review.json".into()),
             ..ready_sum.clone()
         };
         assert!(matches!(
             assess_merge_readiness(&wt, "/repo", "/repo", Some(&unavail_db), Some(&detail), Some(&clean_main)),
-            MergeReadiness::Unavailable { reasons, .. } if reasons.iter().any(|r| r.contains("Review DB unavailable"))
+            MergeReadiness::Unavailable { reasons, .. } if reasons.iter().any(|r| r.contains("Review state unavailable"))
         ));
 
         let unavail_sync = WorktreeSummary {
@@ -2126,6 +2127,7 @@ mod tests {
             config_hash: cfg_sig,
         }];
         let wt = WorktreeInfo {
+            id: None,
             path: wt_str.clone(),
             branch: Some("feat/rev".into()),
             head: Some(head.clone()),
@@ -2185,6 +2187,7 @@ mod tests {
             .unwrap();
         assert!(out.status.success());
         let new_wt = WorktreeInfo {
+            id: None,
             head: git::head(&wt_str),
             ..wt
         };

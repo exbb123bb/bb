@@ -202,6 +202,7 @@ mod tests {
         std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
 
         let worktrees = vec![list::WorktreeInfo {
+            id: None,
             path: canon_str.clone(),
             branch: Some("feat".into()),
             head: Some("1111111".into()),
@@ -275,6 +276,7 @@ mod tests {
     #[test]
     fn ensure_mutable_linked_checks_main_locked_and_prunable() {
         let base = list::WorktreeInfo {
+            id: None,
             path: "/tmp/wt".into(),
             branch: Some("feat".into()),
             head: Some("111".into()),
@@ -286,6 +288,7 @@ mod tests {
         assert!(ensure_mutable_linked(&base, "no main").is_ok());
 
         let main_wt = list::WorktreeInfo {
+            id: None,
             main: true,
             ..base.clone()
         };
@@ -299,6 +302,7 @@ mod tests {
         );
 
         let locked_wt = list::WorktreeInfo {
+            id: None,
             locked: true,
             ..base.clone()
         };
@@ -312,6 +316,7 @@ mod tests {
         );
 
         let prunable_wt = list::WorktreeInfo {
+            id: None,
             prunable: true,
             ..base
         };

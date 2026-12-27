@@ -51,10 +51,10 @@ pub(super) struct Files {
 impl Files {
     pub(super) fn open(&mut self, repo: &str) {
         if self.repo != repo {
-            let mut prefs = Preferences::read();
+            let prefs = Preferences::read(repo);
             *self = Self {
                 repo: repo.into(),
-                expanded: prefs.expanded.remove(repo).unwrap_or_default(),
+                expanded: prefs.expanded,
                 width: prefs.width,
                 plain_icons: prefs.plain_icons,
                 ..Self::default()

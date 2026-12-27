@@ -1,7 +1,7 @@
 use crate::domain::{Agent, Context, Target, now};
-use crate::jobs::{JobLease, LeaseStatus};
+use crate::jobs::JobLease;
 use crate::{adr, git, reviewers::Reviewer};
-use anyhow::{Result, bail};
+use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -25,12 +25,11 @@ impl Job {
     }
 
     pub(super) fn check(&self, ctx: &Context) -> Result<()> {
-        match ctx.store.check_review_lease(&self.lease)? {
-            LeaseStatus::Active => Ok(()),
-            LeaseStatus::CancelRequested | LeaseStatus::TimedOut | LeaseStatus::Lost(_) => {
-                bail!("Cancelled or timed out")
-            }
-        }
+        ensure!(
+            ctx.store.any_review_active(&[&self.lease])?,
+            "Cancelled or timed out"
+        );
+        Ok(())
     }
 }
 
@@ -98,6 +97,7 @@ pub(super) fn reserve(
     reviewers: Vec<Reviewer>,
     force: bool,
     batch: &str,
+    started_at: u64,
 ) -> Result<Vec<Job>> {
     let diff_paths = git::paths(&ctx.diff, &[]);
     let adr_cache = adr::AdrCache::load(&ctx.target.repo);
@@ -110,9 +110,17 @@ pub(super) fn reserve(
             )
         })
         .collect();
-    let reserved = ctx
-        .store
-        .reserve_reviews(&candidates, &ctx.hash, force, batch, TIMEOUT)?;
+    let reserved = ctx.store.reserve_reviews(
+        &candidates,
+        &ctx.hash,
+        force,
+        batch,
+        TIMEOUT,
+        crate::store::RunInfo {
+            started_at,
+            agent: ctx.agent.clone(),
+        },
+    )?;
     Ok(reserved
         .into_iter()
         .map(|(index, lease, previous)| {

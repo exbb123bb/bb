@@ -54,7 +54,7 @@ fn interactive_fix_requires_explicit_selection_and_passes_notes_to_one_session()
     ] {
         assert_failure(&output(f.cmd(&["fix"]).args(args)), "Usage: bb fix");
     }
-    assert!(!f.repo.db.exists());
+    assert!(!f.repo.settings.exists());
     let saved = f.seed(&[]);
     let one = key(&saved, "one");
     let two = key(&saved, "two");
@@ -280,15 +280,10 @@ fn abandoned_claims_and_cancelled_headless_fixes_release_feedback() {
     f.mark(key, "queued");
     let claim = f.bb(&["fix", "claim", key]);
     assert_eq!(f.findings()[0]["mark"], "fixing");
-    assert_eq!(
-        f.db()
-            .execute(
-                "UPDATE fix_claims SET expires_at=0 WHERE id=?",
-                [field(&claim, "id")]
-            )
-            .unwrap(),
-        1
-    );
+    let mut s: Value = serde_json::from_slice(&fs::read(f.claim_path()).unwrap()).unwrap();
+    assert_eq!(s["id"], claim["id"]);
+    s["until"] = json!(0);
+    fs::write(f.claim_path(), s.to_string()).unwrap();
     assert_eq!(f.findings()[0]["mark"], "queued");
     let ready = f.repo.home.join("started");
     f.set("PROMPT_PATH", &ready);

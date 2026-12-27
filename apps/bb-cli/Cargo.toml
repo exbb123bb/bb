@@ -27,4 +27,3 @@ unicode-width.workspace = true
 
 [dev-dependencies]
 bb-core = { workspace = true, features = ["test-support"] }
-rusqlite.workspace = true

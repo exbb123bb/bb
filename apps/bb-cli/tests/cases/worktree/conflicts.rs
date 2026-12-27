@@ -165,7 +165,7 @@ fn conflicts_caches_tracked_snapshots_and_preserves_indexes() {
         json!([{"path":client,"status":"conflict"},{"path":"staged_new.txt","status":"conflict"},{"path":user,"status":"clean"}])
     );
     assert_eq!(read_indexes(), staged);
-    assert!(!repo.db.exists());
+    assert!(!repo.settings.exists());
 }
 
 #[test]
@@ -257,7 +257,7 @@ fn conflicts_invalidates_on_base_and_driver_changes_and_keeps_healthy_pairs() {
         parse(&String::from_utf8(stale_result.stdout).unwrap())["code"],
         "prunable_worktree"
     );
-    assert!(!repo.db.exists());
+    assert!(!repo.settings.exists());
 }
 
 #[test]
@@ -284,7 +284,7 @@ fn conflicts_respects_alternate_index() {
         result["pairs"][0]["paths"],
         json!([{"path":"alt_added.txt","status":"conflict"}])
     );
-    assert!(!repo.db.exists());
+    assert!(!repo.settings.exists());
 }
 
 #[test]
@@ -382,7 +382,7 @@ fn conflicts_prioritizes_selected_worktree_and_reports_unknown_pairs() {
             .unwrap()
             .contains("unresolved index conflicts")
     );
-    assert!(!repo.db.exists());
+    assert!(!repo.settings.exists());
 }
 
 #[test]
@@ -428,5 +428,5 @@ fn conflicts_reports_unknown_when_a_shallow_clone_lacks_the_common_ancestor() {
             .unwrap()
             .contains("shallow history")
     );
-    assert!(!repo.db.exists());
+    assert!(!repo.settings.exists());
 }

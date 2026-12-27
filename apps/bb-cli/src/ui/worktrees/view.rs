@@ -150,7 +150,7 @@ fn format_review_cell(sum: Option<&WorktreeSummary>, max_w: usize) -> (String, C
         return ("…".to_owned(), MUTED);
     };
     let Some(r) = s.review.available() else {
-        return ("? db".to_owned(), ERROR);
+        return ("? state".to_owned(), ERROR);
     };
     match s.review_freshness() {
         ReviewFreshness::Active => {
@@ -1314,7 +1314,7 @@ mod tests {
                 changes: Metric::Unavailable("git status failed".into()),
                 divergence: Metric::Unavailable("bad rev".into()),
                 activity: Metric::Unavailable("no commit".into()),
-                review: Metric::Unavailable("db locked".into()),
+                review: Metric::Unavailable("cannot read review.json".into()),
                 review_match: None,
             },
         );
@@ -1355,7 +1355,7 @@ mod tests {
             .find(|l| l.contains("fix/broken"))
             .expect("broken row");
         assert!(broken_line.contains("? status"), "{broken_line}");
-        assert!(broken_line.contains("? db"), "{broken_line}");
+        assert!(broken_line.contains("? state"), "{broken_line}");
         assert!(!broken_line.contains("Clean"), "{broken_line}");
         assert!(!broken_line.contains("current"), "{broken_line}");
 

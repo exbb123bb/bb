@@ -1,269 +1,355 @@
 pub(crate) mod claims;
 mod jobs;
 pub mod launches;
-mod migrations;
 mod records;
 mod reviews;
+mod runs;
 mod summary;
 mod usage;
 
 use crate::domain::Target;
-use anyhow::{Result, anyhow};
-pub use records::{Finding, findings};
-use records::{replace_findings, result};
+use anyhow::{Context, Result, ensure};
+pub use records::Finding;
+pub(crate) use records::findings;
 pub use reviews::ComparisonRecords;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+pub use runs::RunInfo;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    env, fs,
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    collections::BTreeMap,
+    fs,
+    io::Write,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
 };
 pub use summary::{ReviewSummary, ReviewedRecord};
 
 #[derive(Clone)]
-pub struct Db(Arc<Mutex<Connection>>);
+pub struct Db {
+    main: Option<PathBuf>,
+    #[cfg(test)]
+    temp: Option<std::sync::Arc<tempfile::TempDir>>,
+}
 
 #[derive(Clone)]
 pub struct Store {
-    db: Db,
+    pub(crate) db: Db,
     target: Target,
 }
 
-pub(super) fn truncate_message(message: &str) -> String {
-    message.chars().take(500).collect()
+#[derive(Default, Serialize, Deserialize)]
+struct Settings {
+    profiles: BTreeMap<String, Value>,
+    launches: BTreeMap<String, launches::Ticket>,
 }
 
-pub(super) fn save_profile(db: &Connection, role: &str, p: &Value) -> Result<()> {
-    db.execute(
-        "INSERT OR REPLACE INTO profiles(role,runner,model,effort) VALUES(?,?,?,?)",
-        params![
-            role,
-            p["runner"].as_str(),
-            p["model"].as_str(),
-            p["effort"].as_str()
-        ],
-    )?;
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct Comparison {
+    branch: String,
+    mode: String,
+    #[serde(default)]
+    latest: BTreeMap<String, String>,
+    latest_batch: String,
+    worktree_id: String,
+    pub(crate) failures: BTreeMap<String, String>,
+    jobs: BTreeMap<String, jobs::Job>,
+    #[serde(default, skip_serializing)]
+    claim: Option<claims::Claim>,
+    #[serde(default, skip_serializing)]
+    reviews: BTreeMap<String, Value>,
+    #[serde(skip)]
+    runs: BTreeMap<String, runs::Run>,
+    #[serde(default, skip_serializing)]
+    documents: Vec<records::Document>,
+    #[serde(default, skip_serializing)]
+    usage: Vec<Value>,
+    #[serde(skip)]
+    dir: PathBuf,
+    #[serde(skip)]
+    legacy: bool,
+    #[serde(skip)]
+    legacy_batch: String,
+    #[serde(skip)]
+    items: Vec<records::Item>,
+}
+
+fn read_file(path: &Path) -> Result<Option<Vec<u8>>> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        meta => {
+            ensure!(meta?.is_file(), "Expected regular file: {}", path.display());
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(nix::libc::O_NOFOLLOW)
+                .open(path)?;
+            Ok(Some(std::io::read_to_string(file)?.into_bytes()))
+        }
+    }
+}
+
+fn publish(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    tmp.write_all(bytes)?;
+    tmp.persist(path)?;
     Ok(())
 }
 
+fn directory(path: &Path, create: bool) -> Result<Option<fs::File>> {
+    if create {
+        match fs::DirBuilder::new().mode(0o700).create(path) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    match path.symlink_metadata() {
+        Err(e) if !create && e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        meta => ensure!(meta?.is_dir(), "Expected directory: {}", path.display()),
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_DIRECTORY)
+        .open(path)?;
+    if create {
+        file.lock()?
+    } else {
+        file.lock_shared()?
+    }
+    Ok(Some(file))
+}
+
+pub fn worktree_id(repo: &str) -> Option<String> {
+    let root = Path::new(repo).join(".bb");
+    if !root.symlink_metadata().ok()?.is_dir() {
+        return None;
+    }
+    let id = read_file(&root.join("worktree-id")).ok()??;
+    Some(uuid::Uuid::try_parse_ascii(&id).ok()?.to_string())
+}
+
+fn initialize(root: &Path) -> Result<String> {
+    let ignore = root.join(".gitignore");
+    match read_file(&ignore)? {
+        None => {
+            ensure!(
+                fs::read_dir(root)?.next().is_none(),
+                "Refusing to hide existing files in {}",
+                root.display()
+            );
+            publish(&ignore, b"*\n")?;
+        }
+        Some(bytes) => ensure!(bytes == b"*\n", "Unexpected .bb/.gitignore"),
+    }
+    let id = root.join("worktree-id");
+    let uuid = if let Some(bytes) = read_file(&id)? {
+        uuid::Uuid::try_parse_ascii(&bytes).context("Invalid .bb/worktree-id")?
+    } else {
+        let uuid = uuid::Uuid::new_v4();
+        publish(&id, uuid.to_string().as_bytes())?;
+        uuid
+    };
+    Ok(uuid.to_string())
+}
+
+pub fn initialize_worktree(repo: &str) -> Result<String> {
+    let root = Path::new(repo).join(".bb");
+    let _lock = directory(&root, true)?;
+    let id = initialize(&root)?;
+    let _cache = directory(&root.join("cache"), true)?;
+    let reviews = root.join("reviews");
+    let _reviews = directory(&reviews, true)?;
+    for mode in MODES {
+        directory(&reviews.join(mode), true)?;
+    }
+    Ok(id)
+}
+
+const MODES: [&str; 3] = ["branch", "uncommitted", "last-commit"];
+
 impl Db {
-    pub fn path() -> PathBuf {
-        env::var_os("BB_DB")
-            .filter(|p| !p.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                PathBuf::from(env::var_os("HOME").unwrap_or_default())
-                    .join(".local/state/bb/reviews.sqlite")
-            })
-    }
-
     pub fn open() -> Result<Self> {
-        Self::open_at(&Self::path())
+        let cwd = std::env::current_dir()?;
+        let main = crate::worktree::resolve_repo(&cwd)
+            .ok()
+            .map(|repo| PathBuf::from(repo.main));
+        Ok(Self {
+            main,
+            #[cfg(test)]
+            temp: None,
+        })
     }
-
-    pub fn open_at(path: &Path) -> Result<Self> {
-        if let Some(dir) = path.parent()
-            && !dir.is_dir()
-        {
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(dir)?;
-        }
-        let mut db = Connection::open(path)?;
-        if path.as_os_str() != ":memory:" {
-            let needs_chmod = fs::metadata(path)
-                .map(|m| (m.permissions().mode() & 0o777) != 0o600)
-                .unwrap_or(true);
-            if needs_chmod {
-                fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-            }
-        }
-        db.execute_batch(
-            "PRAGMA busy_timeout = 5000;
-             PRAGMA foreign_keys = ON;
-             PRAGMA synchronous = NORMAL;
-             PRAGMA temp_store = MEMORY;",
-        )?;
-        migrations::initialize(&mut db, path)?;
-        let journal: String = db.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
-        if !journal.eq_ignore_ascii_case("wal") {
-            db.pragma_update(None, "journal_mode", "WAL")?;
-        }
-        Ok(Self(Arc::new(Mutex::new(db))))
+    pub fn open_at(main: &Path) -> Result<Self> {
+        Ok(Self {
+            main: Some(std::path::absolute(main)?),
+            #[cfg(test)]
+            temp: None,
+        })
     }
-
     #[cfg(test)]
-    pub(crate) fn in_memory() -> Result<Self> {
-        let mut db = Connection::open_in_memory()?;
-        db.pragma_update(None, "foreign_keys", true)?;
-        migrations::initialize(&mut db, Path::new(":memory:"))?;
-        Ok(Self(Arc::new(Mutex::new(db))))
+    pub(crate) fn temporary() -> Result<Self> {
+        let dir = tempfile::tempdir()?;
+        Ok(Self {
+            main: Some(dir.path().into()),
+            temp: Some(dir.into()),
+        })
     }
-
-    pub(crate) fn conn(&self) -> Result<MutexGuard<'_, Connection>> {
-        self.0.lock().map_err(|_| anyhow!("Database lock poisoned"))
+    fn root(&self, repo: &str) -> PathBuf {
+        #[cfg(test)]
+        if let Some(dir) = &self.temp {
+            return dir.path().join(".bb");
+        }
+        Path::new(repo).join(".bb")
     }
-
+    fn settings<T>(&self, write: bool, f: impl FnOnce(&mut Settings) -> Result<T>) -> Result<T> {
+        let Some(main) = &self.main else {
+            ensure!(!write, "Configuration requires a Git repository");
+            return f(&mut Settings::default());
+        };
+        let root = main.join(".bb");
+        if !root.try_exists()? && !write {
+            return f(&mut Settings::default());
+        }
+        if write && !root.join("worktree-id").try_exists()? {
+            let _lock = directory(&root, true)?;
+            initialize(&root)?;
+        }
+        ensure!(
+            root.symlink_metadata()?.is_dir(),
+            "Expected a .bb directory"
+        );
+        // A separate lock lets a fix acknowledge its launch while holding the review lock.
+        let id = root.join("worktree-id");
+        if !write && !id.try_exists()? {
+            return f(&mut Settings::default());
+        }
+        ensure!(id.symlink_metadata()?.is_file(), "Invalid worktree ID");
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NOFOLLOW)
+            .open(id)?;
+        if write {
+            lock.lock()?;
+        } else {
+            lock.lock_shared()?;
+        }
+        let path = root.join("settings.json");
+        let mut data: Settings = read_file(&path)?
+            .map(|b| serde_json::from_slice(&b))
+            .transpose()?
+            .unwrap_or_default();
+        let result = f(&mut data)?;
+        if write {
+            publish(&path, &serde_json::to_vec_pretty(&data)?)?;
+        }
+        Ok(result)
+    }
+    pub fn profiles(&self) -> Result<Value> {
+        self.settings(false, |s| Ok(json!(s.profiles)))
+    }
+    pub fn update_profile(
+        &self,
+        role: &str,
+        edit: impl FnOnce(&Value) -> Result<Value>,
+    ) -> Result<Value> {
+        self.settings(true, |s| {
+            let value = edit(&json!(s.profiles))?;
+            s.profiles.insert(role.into(), value.clone());
+            Ok(value)
+        })
+    }
     pub fn scoped(&self, target: &Target) -> Store {
         Store {
             db: self.clone(),
             target: target.clone(),
         }
     }
+}
 
-    pub fn profiles(&self) -> Result<Value> {
-        let db = self.conn()?;
-        Self::read_profiles(&db)
-    }
-
-    fn read_profiles(db: &Connection) -> Result<Value> {
-        let mut data = json!({});
-        let mut stmt = db.prepare_cached(
-            "SELECT role,coalesce(runner,''),coalesce(model,''),coalesce(effort,'') FROM profiles",
-        )?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            data[row.get::<_, String>(0)?] = json!({
-                "runner": row.get::<_, String>(1)?,
-                "model": row.get::<_, String>(2)?,
-                "effort": row.get::<_, String>(3)?
-            });
+// Encode branch names as a single portable component, including on case-insensitive filesystems.
+fn branch_folder(name: &str) -> String {
+    let mut folder = String::new();
+    for byte in name.bytes() {
+        if byte.is_ascii_lowercase()
+            || byte.is_ascii_digit()
+            || matches!(byte, b'-' | b'_')
+            || byte == b'.' && !folder.is_empty()
+        {
+            folder.push(byte as char);
+        } else {
+            folder.push_str(&format!("%{byte:02X}"));
         }
-        Ok(data)
     }
-
-    pub fn update_profile(
-        &self,
-        role: &str,
-        edit: impl FnOnce(&Value) -> Result<Value>,
-    ) -> Result<Value> {
-        let mut db = self.conn()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result = edit(&Self::read_profiles(&tx)?)?;
-        save_profile(&tx, role, &result)?;
-        tx.commit()?;
-        Ok(result)
+    if folder.len() > 240 {
+        use sha2::{Digest, Sha256};
+        folder = format!(
+            "{}~{}",
+            &folder[..150],
+            crate::hex::encode(&Sha256::digest(name))
+        );
     }
+    if folder.is_empty() {
+        return "detached~".into();
+    }
+    folder
 }
 
 impl Store {
-    fn transaction<T>(
+    fn with_state<T>(
         &self,
         write: bool,
-        f: impl FnOnce(&Connection, i64) -> Result<T>,
+        load: fn(&Path) -> Result<Comparison>,
+        f: impl FnOnce(&mut Comparison) -> Result<T>,
     ) -> Result<T> {
-        let mut db = self.db.conn()?;
-        let tx = db.transaction_with_behavior(if write {
-            TransactionBehavior::Immediate
+        let root = self.db.root(&self.target.repo);
+        let Some(_lock) = directory(&root, write)? else {
+            return f(&mut Comparison::default());
+        };
+        let id = if write {
+            initialize(&root)?
         } else {
-            TransactionBehavior::Deferred
-        })?;
-        let t = &self.target;
-        let key = [t.repo.as_str(), t.branch.as_str(), t.mode.as_str()];
-        if write {
-            tx.execute(
-                "INSERT INTO comparisons(repo,branch,mode) VALUES(?,?,?) ON CONFLICT DO NOTHING",
-                key,
-            )?;
+            let Some(bytes) = read_file(&root.join("worktree-id"))? else {
+                return f(&mut Comparison::default());
+            };
+            uuid::Uuid::try_parse_ascii(&bytes)?.to_string()
+        };
+        let mut dir = root;
+        let mode = self.target.mode.as_str();
+        for part in ["reviews", mode, &branch_folder(&self.target.branch)] {
+            dir.push(part);
+            if directory(&dir, write)?.is_none() {
+                return f(&mut Comparison::default());
+            }
         }
-        let cid = tx
-            .query_row(
-                "SELECT id FROM comparisons WHERE repo=? AND branch=? AND mode=?",
-                key,
-                |row| row.get(0),
-            )
-            .optional()?
-            .unwrap_or(0);
-        let result = f(&tx, cid)?;
-        tx.commit()?;
-        Ok(result)
+        let mut state = load(&dir).with_context(|| format!("Reading {}", dir.display()))?;
+        if !state.worktree_id.is_empty() {
+            ensure!(
+                state.worktree_id == id && state.branch == self.target.branch && state.mode == mode,
+                "Review belongs to another checkout or branch"
+            );
+        }
+        state.worktree_id = id;
+        state.branch = self.target.branch.clone();
+        state.mode = mode.into();
+        f(&mut state)
     }
-
-    pub fn read<T>(&self, f: impl FnOnce(&Connection, i64) -> Result<T>) -> Result<T> {
-        self.transaction(false, f)
+    fn read_state<T>(
+        &self,
+        load: fn(&Path) -> Result<Comparison>,
+        f: impl FnOnce(&Comparison) -> Result<T>,
+    ) -> Result<T> {
+        self.with_state(false, load, |s| f(s))
     }
-
-    pub fn write<T>(&self, f: impl FnOnce(&Connection, i64) -> Result<T>) -> Result<T> {
-        self.transaction(true, f)
+    fn read<T>(&self, f: impl FnOnce(&Comparison) -> Result<T>) -> Result<T> {
+        self.read_state(Comparison::load, f)
     }
-}
-
-// SQLite INTEGER is signed. Preserve checked conversion for unsigned domain values.
-fn get_unsigned<T: TryFrom<i64>>(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<T> {
-    let value = row.get(index)?;
-    T::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, value))
-}
-
-fn get_optional_unsigned<T: TryFrom<i64>>(
-    row: &rusqlite::Row<'_>,
-    index: usize,
-) -> rusqlite::Result<Option<T>> {
-    let value: Option<i64> = row.get(index)?;
-    value
-        .map(|value| {
-            T::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, value))
+    pub(crate) fn write<T>(&self, f: impl FnOnce(&mut Comparison) -> Result<T>) -> Result<T> {
+        self.with_state(true, Comparison::load, |s| {
+            let result = f(s)?;
+            s.save(&s.dir.clone())?;
+            Ok(result)
         })
-        .transpose()
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::Mode;
-
-    fn sample_target() -> Target {
-        Target {
-            repo: "/repo/a".into(),
-            branch: "main".into(),
-            mode: Mode::Branch,
-            base: "abc123".into(),
-            tree: None,
-        }
-    }
-
-    #[test]
-    fn open_at_creates_dir_0700_and_db_0600() -> Result<()> {
-        let dir = tempfile::TempDir::new()?;
-        let nested = dir.path().join("sub/state");
-        let path = nested.join("reviews.sqlite");
-        let _db = Db::open_at(&path)?;
-        let dir_mode = fs::metadata(&nested)?.permissions().mode() & 0o777;
-        let file_mode = fs::metadata(&path)?.permissions().mode() & 0o777;
-        assert_eq!(dir_mode, 0o700);
-        assert_eq!(file_mode, 0o600);
-        Ok(())
-    }
-
-    #[test]
-    fn store_read_does_not_insert_comparison_for_unseen_target() -> Result<()> {
-        let db = Db::in_memory()?;
-        let store = db.scoped(&sample_target());
-        let cid = store.read(|_, cid| Ok(cid))?;
-        assert_eq!(cid, 0);
-        let count: i64 = db
-            .conn()?
-            .query_row("SELECT COUNT(*) FROM comparisons", [], |r| r.get(0))?;
-        assert_eq!(count, 0);
-        Ok(())
-    }
-
-    #[test]
-    fn update_profile_rolls_back_on_closure_error() -> Result<()> {
-        let db = Db::in_memory()?;
-        db.update_profile("review", |_| {
-            Ok(json!({"runner": "claude", "model": "sonnet", "effort": "high"}))
-        })?;
-        let err = db
-            .update_profile("review", |_| Err(anyhow!("boom")))
-            .expect_err("closure error should propagate");
-        assert_eq!(err.to_string(), "boom");
-        assert_eq!(
-            db.profiles()?["review"],
-            json!({"runner": "claude", "model": "sonnet", "effort": "high"})
-        );
-        Ok(())
-    }
-}
+mod tests;

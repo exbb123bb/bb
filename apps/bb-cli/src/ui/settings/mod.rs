@@ -197,7 +197,7 @@ impl Settings {
         }
         self.config[role.key()] = saved;
         resolved_profiles.set_profile(role, resolved);
-        *message = "Saved".into();
+        *message = "Saved for this repository".into();
         Ok(())
     }
     fn edit_model(
