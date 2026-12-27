@@ -39,6 +39,8 @@ cargo build --release --locked
 # binary is at target/release/bb
 ```
 
+Every push to `main` builds macOS and Linux archives that you can download from the Release workflow run’s **Artifacts** section.
+
 Prebuilt release archives for macOS and Linux are also attached to tagged [GitHub Releases](https://github.com/exbb123bb/bb/releases).
 
 State (reviews, findings, usage, and UI preferences) is stored per machine in `~/.local/state/bb/reviews.sqlite` (override with `BB_DB`). Schema migrations advance SQLite `user_version` forward-only (currently v4) and older `bb` binaries reject newer versions: let active reviews finish before upgrading (opening the database with v4 interrupts in-flight v3 reviews so they must be rerun), and back up the configured database with SQLite's `.backup` command (for example `sqlite3 ~/.local/state/bb/reviews.sqlite ".backup reviews.sqlite.bak"`) so WAL state is captured if you may need to roll back. `bb worktree` and `bb adr` operate directly on Git and the filesystem without touching SQLite.
