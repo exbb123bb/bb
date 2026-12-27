@@ -119,9 +119,9 @@ pub(super) fn load(
          WHERE f.comparison_id=?1 {filter} ORDER BY f.rowid"))?;
     let time = now();
     let mut rows = if let Some(name) = reviewer {
-        stmt.query(params![cid, time, name])?
+        stmt.query(params![cid, i64::try_from(time)?, name])?
     } else {
-        stmt.query(params![cid, time])?
+        stmt.query(params![cid, i64::try_from(time)?])?
     };
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {

@@ -97,7 +97,7 @@ impl AdrCache {
             hasher.update(adr.raw.as_bytes());
             hasher.update(b"\0");
         }
-        format!("{:x}", hasher.finalize())
+        crate::hex::encode(&hasher.finalize())
     }
 
     /// Prompt block summarizing matching accepted ADRs and deterministic rule

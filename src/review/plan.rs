@@ -59,7 +59,7 @@ pub(super) fn signature_for_adr(
             adr_fingerprint
         ])
     };
-    format!("{:x}", Sha256::digest(inputs.to_string()))
+    crate::hex::encode(&Sha256::digest(inputs.to_string()))
 }
 
 pub(super) fn signature_with_cache(

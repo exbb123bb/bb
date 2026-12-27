@@ -9,6 +9,7 @@ mod findings;
 mod fix;
 mod git;
 mod glob;
+mod hex;
 mod host;
 mod jobs;
 mod output;

@@ -191,6 +191,24 @@ impl Store {
     }
 }
 
+// SQLite INTEGER is signed. Preserve checked conversion for unsigned domain values.
+fn get_unsigned<T: TryFrom<i64>>(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<T> {
+    let value = row.get(index)?;
+    T::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, value))
+}
+
+fn get_optional_unsigned<T: TryFrom<i64>>(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+) -> rusqlite::Result<Option<T>> {
+    let value: Option<i64> = row.get(index)?;
+    value
+        .map(|value| {
+            T::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, value))
+        })
+        .transpose()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

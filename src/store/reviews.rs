@@ -58,7 +58,7 @@ impl Store {
                     review["hash"].as_str(),
                     review["config"].as_str(),
                     review["sessionId"].as_str(),
-                    time
+                    i64::try_from(time)?
                 ],
             )?;
             replace_findings(conn, cid, reviewer, &items)?;
