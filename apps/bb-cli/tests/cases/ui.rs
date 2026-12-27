@@ -66,8 +66,6 @@ macro_rules! scenarios {
 scenarios!(
     review_notes_fix_settings,
     stale_draft_and_herdr_fix,
-    worktrees_tab,
-    worktrees_dashboard,
     changes_commit_and_lines,
     detached_review_and_delete,
     tabs_and_files,

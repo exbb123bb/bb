@@ -53,12 +53,12 @@ pub fn dispatch(args: &Cli) -> Result<(Value, bool)> {
         let id = crate::store::initialize_worktree(&repo)?;
         return ok(json!({"path":std::path::Path::new(&repo).join(".bb"),"id":id}));
     }
-    if let Command::Ui { follow_worktree } = cmd {
+    if let Command::Ui = cmd {
         ensure!(
             !args.json && args.mode.is_none() && args.scope.is_none() && args.ui_launch.is_none(),
             "bb ui takes no options"
         );
-        block_on(crate::ui::run(repo, follow_worktree.clone()))?;
+        block_on(crate::ui::run(repo))?;
         return ok(Value::Null);
     }
     let (branch, head) = git::branch_and_head(&repo)?;

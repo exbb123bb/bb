@@ -54,7 +54,6 @@ pub(super) struct Review {
 }
 
 const ACTIONS: &[(char, &str)] = &[
-    ('p', "Previous worktree"),
     ('b', "Focus reviewers"),
     ('B', "Expand / collapse reviewers"),
     ('m', "Next comparison"),
@@ -110,26 +109,6 @@ impl Review {
 }
 
 impl Ui {
-    pub(super) fn save_nav(&mut self) {
-        let key = self.repo().to_owned();
-        if key.is_empty() {
-            return;
-        }
-        let finding = self.row().ok().map(|r| {
-            let (sc, k) = r.identity();
-            (sc.to_owned(), k.to_owned())
-        });
-        self.nav.insert(
-            key,
-            NavState {
-                mode: self.review.mode,
-                excluded: self.review.excluded.clone(),
-                finding,
-                offset: self.review.offset,
-                detail: self.review.detail,
-            },
-        );
-    }
     fn snap(&self) -> &Value {
         self.snapshot.comparison(MODES[self.review.mode])
     }
@@ -140,25 +119,6 @@ impl Ui {
             .context("No selected finding")
     }
     pub(super) fn accept(&mut self, data: Snapshot) -> bool {
-        if let Some(nav) = self.pending_restore.take() {
-            self.review.mode = nav.mode.min(MODES.len().saturating_sub(1));
-            self.review.excluded = nav.excluded;
-            self.review.offset = nav.offset;
-            self.review.detail = nav.detail;
-            self.review.index = 0;
-            self.snapshot = data;
-            self.rebuild();
-            if let Some((sc, k)) = nav.finding
-                && let Some(pos) = self
-                    .review
-                    .rows
-                    .iter()
-                    .position(|r| r.identity() == (sc.as_str(), k.as_str()))
-            {
-                self.review.index = pos;
-            }
-            return true;
-        }
         if self.snapshot == data {
             return false;
         }
@@ -381,45 +341,6 @@ mod tests {
             ["one/x@r1", "two/y@r2"]
         );
     }
-    #[test]
-    fn nav_state_saves_and_restores_selected_finding_across_worktrees() {
-        let mut ui = Ui {
-            active_repo: "/wt/one".into(),
-            ..Ui::default()
-        };
-        let state_one = json!({
-            "repo": "/wt/one",
-            "branchName": "one",
-            "branch": {"scope": "s1", "findings": [
-                {"reviewer": "a", "key": "a/1", "severity": "critical", "mark": "clear", "revision": "r1"},
-                {"reviewer": "b", "key": "b/2", "severity": "minor", "mark": "clear", "revision": "r2"}
-            ]}
-        });
-        ui.accept(Snapshot::fixture(state_one.clone()));
-        ui.select(1);
-        ui.review.offset = 7;
-        ui.review.detail = true;
-        ui.save_nav();
-
-        // Simulate switching to another worktree and back.
-        ui.active_repo = "/wt/two".into();
-        ui.accept(Snapshot::fixture(json!({
-            "repo": "/wt/two",
-            "branchName": "two",
-            "branch": {"scope": "s2", "findings": []}
-        })));
-        assert_eq!(ui.review.index, 0);
-        assert_eq!(ui.review.offset, 0);
-
-        ui.active_repo = "/wt/one".into();
-        ui.pending_restore = ui.nav.get("/wt/one").cloned();
-        ui.accept(Snapshot::fixture(state_one.clone()));
-        assert_eq!(ui.row().unwrap().identity(), ("s1", "b/2"));
-        assert_eq!(ui.review.offset, 7);
-        assert!(ui.review.detail);
-        assert!(!ui.accept(Snapshot::fixture(state_one)));
-    }
-
     #[test]
     fn accept_branch_change_resets_mode_selection_offset_excerpt_and_panel_only_on_review_tab() {
         let mut ui = Ui {

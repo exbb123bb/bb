@@ -4,9 +4,8 @@ use super::{
 };
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum Tab {
-    #[default]
-    Worktrees,
     Files,
+    #[default]
     Changes,
     Review,
     Settings,
@@ -14,8 +13,7 @@ pub(super) enum Tab {
 
 impl Tab {
     // The underlined initial is the shortcut in both wide and compact layouts.
-    pub(super) const ALL: [(Self, &'static str); 5] = [
-        (Self::Worktrees, "Worktrees"),
+    pub(super) const ALL: [(Self, &'static str); 4] = [
         (Self::Files, "Files"),
         (Self::Changes, "Changes"),
         (Self::Review, "Review"),
@@ -68,24 +66,24 @@ mod tests {
     #[test]
     fn tab_target_ignores_ctrl_modifiers_key_release_lowercase_and_right_click() {
         let mut frame = Frame::default();
-        frame.add_hit(0, 5, 0, Hit::Tab(Tab::Worktrees));
+        frame.add_hit(0, 5, 0, Hit::Tab(Tab::Files));
 
-        // Ctrl+W and Ctrl+R are ignored.
-        for c in ['W', 'R'] {
+        // Ctrl+F and Ctrl+R are ignored.
+        for c in ['F', 'R'] {
             let ev = Event::Key(event::KeyEvent::new(K::Char(c), KeyModifiers::CONTROL));
             assert_eq!(Tab::target(&ev, &frame), None);
         }
 
         // KeyEventKind::Release is ignored.
         let release = Event::Key(event::KeyEvent::new_with_kind(
-            K::Char('W'),
+            K::Char('F'),
             KeyModifiers::NONE,
             event::KeyEventKind::Release,
         ));
         assert_eq!(Tab::target(&release, &frame), None);
 
-        // Lowercase 'w' / 'r' are ignored.
-        for c in ['w', 'r'] {
+        // Lowercase 'f' / 'r' are ignored.
+        for c in ['f', 'r'] {
             let ev = Event::Key(event::KeyEvent::new(K::Char(c), KeyModifiers::NONE));
             assert_eq!(Tab::target(&ev, &frame), None);
         }

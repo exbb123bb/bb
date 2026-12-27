@@ -19,9 +19,6 @@ pub(super) fn status_badge(message: &str) -> Option<(String, crossterm::style::C
     } else if message.starts_with("Saved")
         || message.starts_with("Queued")
         || message.starts_with("Deleted")
-        || (message.starts_with("Merged")
-            && !message.contains("could not")
-            && !message.contains("branch kept"))
         || message.starts_with("Review requested")
         || message.starts_with("Cancelled")
     {
@@ -145,10 +142,9 @@ impl Screen {
         w: usize,
         h: usize,
         cells: Vec<Cell>,
-        force_clear: bool,
         out: &mut impl Write,
     ) -> Result<bool> {
-        let clear = force_clear || self.size != Some((w, h));
+        let clear = self.size != Some((w, h));
         if !clear && self.prev == cells {
             self.scratch = cells;
             return Ok(false);
@@ -199,7 +195,6 @@ fn render_with_cells(ui: &mut Ui, w: usize, h: usize, cells: Vec<Cell>) -> Frame
             Tab::Settings => ui.settings.draw(&mut f, &ui.snapshot.profiles),
             Tab::Files => files::view::draw(&mut f, &mut ui.files),
             Tab::Changes => ui.changes.draw(&mut f),
-            Tab::Worktrees => ui.worktrees.draw(&mut f, &ui.active_repo, &ui.initial_repo),
         };
         // Sub-panel footer
         f.surface(Plain);
@@ -241,9 +236,8 @@ pub fn draw(ui: &mut Ui, screen: &mut Screen) -> Result<Frame> {
     let scratch = std::mem::take(&mut screen.scratch);
     let mut f = render_with_cells(ui, w, h, scratch);
     let cells = std::mem::take(&mut f.cells);
-    let force_clear = std::mem::take(&mut ui.reset_screen);
     let mut out = io::stdout().lock();
-    screen.present(w, h, cells, force_clear, &mut out)?;
+    screen.present(w, h, cells, &mut out)?;
     Ok(f)
 }
 
@@ -265,7 +259,7 @@ mod tests {
         // First frame wraps in DEC 2026 sync markers and clears the screen.
         assert!(
             screen
-                .present(80, 24, make_grid(80, 24, "frame-1"), false, &mut out)
+                .present(80, 24, make_grid(80, 24, "frame-1"), &mut out)
                 .unwrap()
         );
         let first = String::from_utf8(std::mem::take(&mut out)).unwrap();
@@ -277,7 +271,7 @@ mod tests {
         // Identical frame at the same size writes nothing.
         assert!(
             !screen
-                .present(80, 24, make_grid(80, 24, "frame-1"), false, &mut out)
+                .present(80, 24, make_grid(80, 24, "frame-1"), &mut out)
                 .unwrap()
         );
         assert!(out.is_empty());
@@ -286,7 +280,7 @@ mod tests {
         // emitting only the changed character '2'.
         assert!(
             screen
-                .present(80, 24, make_grid(80, 24, "frame-2"), false, &mut out)
+                .present(80, 24, make_grid(80, 24, "frame-2"), &mut out)
                 .unwrap()
         );
         let second = String::from_utf8(std::mem::take(&mut out)).unwrap();
@@ -299,22 +293,12 @@ mod tests {
         // Resize clears again even if the text matches.
         assert!(
             screen
-                .present(100, 24, make_grid(100, 24, "frame-2"), false, &mut out)
+                .present(100, 24, make_grid(100, 24, "frame-2"), &mut out)
                 .unwrap()
         );
         let resized = String::from_utf8(std::mem::take(&mut out)).unwrap();
         assert!(resized.contains("\x1b[2J"));
         assert!(resized.contains("frame-2"));
-
-        // Forced clear (e.g. after returning from an external shell) repaints identical body.
-        assert!(
-            screen
-                .present(100, 24, make_grid(100, 24, "frame-2"), true, &mut out)
-                .unwrap()
-        );
-        let forced = String::from_utf8(std::mem::take(&mut out)).unwrap();
-        assert!(forced.contains("\x1b[2J"));
-        assert!(forced.contains("frame-2"));
     }
 
     #[test]
@@ -363,8 +347,8 @@ mod tests {
         };
         draw_tabs(&mut f, &ui);
         let out = f.render_text();
-        assert!(!out.contains("Worktrees"));
-        assert!((0..15).any(|x| f.hit(x, 0) == Some(Hit::Tab(Tab::Worktrees))));
+        assert!(!out.contains("Files"));
+        assert!((0..15).any(|x| f.hit(x, 0) == Some(Hit::Tab(Tab::Files))));
 
         // While editing, tab hits are suppressed.
         ui.files.editing = true;

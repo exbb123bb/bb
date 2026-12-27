@@ -31,9 +31,3 @@ impl Drop for Terminal {
         Self::leave();
     }
 }
-pub(super) fn suspend_and_run_shell(path: &std::path::Path) -> Result<()> {
-    Terminal::leave();
-    let res = crate::worktree::open::run_shell(path);
-    Terminal::enter()?;
-    res
-}

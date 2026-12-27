@@ -78,13 +78,6 @@ impl Ui {
         match c {
             'j' => self.move_by(1),
             'k' => self.move_by(-1),
-            'p' => {
-                if let Some(prev) = self.prev_repo.clone() {
-                    self.switch_worktree(&prev)?;
-                } else {
-                    self.message = "No previous worktree".into();
-                }
-            }
             'q' => {
                 self.flush()?;
                 return Ok(true);

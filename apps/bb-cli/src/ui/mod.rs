@@ -10,7 +10,6 @@ mod session;
 mod settings;
 mod theme;
 mod view;
-mod worktrees;
 
 use crate::{
     domain::{Agent, Mark, Mode},
@@ -27,9 +26,8 @@ use crossterm::{
 use data::MODES;
 use navigation::Tab;
 use serde_json::{Value, json};
-use session::{Terminal, suspend_and_run_shell};
+use session::Terminal;
 use std::{
-    collections::HashMap,
     io::{self, IsTerminal},
     sync::mpsc,
     time::{Duration, Instant},
@@ -39,26 +37,12 @@ use tokio::signal::unix::{SignalKind, signal};
 fn s(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
-#[derive(Clone, Debug, Default)]
-struct NavState {
-    mode: usize,
-    excluded: std::collections::HashSet<String>,
-    finding: Option<(String, String)>,
-    offset: usize,
-    detail: bool,
-}
-
 #[derive(Default)]
 struct Ui {
     tab: Tab,
     snapshot: data::Snapshot,
     active_repo: String,
-    initial_repo: String,
-    prev_repo: Option<String>,
-    nav: HashMap<String, NavState>,
-    pending_restore: Option<NavState>,
     changes: changes::Changes,
-    worktrees: worktrees::WorktreeManager,
     files: files::Files,
     settings: settings::Settings,
     review: review::Review,
@@ -66,7 +50,6 @@ struct Ui {
     generation: u64,
     full: bool,
     review_stale: bool,
-    reset_screen: bool,
 }
 
 impl Ui {
@@ -84,7 +67,6 @@ impl Ui {
             Tab::Files => self.files.editing,
             Tab::Review => self.review.editing(),
             Tab::Settings => self.settings.editing(),
-            Tab::Worktrees => self.worktrees.editing(),
         }
     }
 
@@ -99,7 +81,6 @@ impl Ui {
         match tab {
             Tab::Changes => self.changes.open(&self.active_repo)?,
             Tab::Files => self.files.open(&self.active_repo),
-            Tab::Worktrees => self.worktrees.open(&self.active_repo)?,
             Tab::Settings => self.settings.open()?,
             Tab::Review => {
                 self.review.show_list();
@@ -114,76 +95,6 @@ impl Ui {
         Ok(())
     }
 
-    fn transition_worktree(&mut self, dest: &str, follow: bool) -> Result<bool> {
-        let dest = if follow { dest.trim() } else { dest };
-        if dest.is_empty() {
-            return Ok(false);
-        }
-        if !follow {
-            self.flush()?;
-        }
-        if dest == self.repo() {
-            if !follow {
-                self.tab = Tab::Review;
-                self.review.show_list();
-            }
-            return Ok(false);
-        }
-
-        let resolved = crate::worktree::resolve_repo(std::path::Path::new(dest))
-            .context("Worktree is no longer available")?;
-        let dest_path = resolved.current;
-        if follow && dest_path == self.repo() {
-            return Ok(false);
-        }
-        if follow {
-            self.flush()?;
-        }
-        let fresh = data::Source::load(dest_path.clone(), &Db::open()?)?.snapshot()?;
-        self.save_nav();
-
-        let old = self.repo().to_owned();
-        if !old.is_empty() && old != dest_path {
-            self.prev_repo = Some(old);
-        }
-        self.active_repo = dest_path.clone();
-        if follow {
-            self.initial_repo = dest_path.clone();
-            let _ = std::env::set_current_dir(&dest_path);
-        }
-        self.generation += 1;
-
-        self.changes = changes::Changes::default();
-        self.review = review::Review::default();
-        self.pending_restore = self.nav.get(&dest_path).cloned();
-
-        self.accept(fresh);
-        self.full = true;
-
-        if follow {
-            self.message.clear();
-            match self.tab {
-                Tab::Changes => self.changes.open(&self.active_repo)?,
-                Tab::Files => self.files.open(&self.active_repo),
-                Tab::Worktrees => self.worktrees.open(&self.active_repo)?,
-                Tab::Review => self.review.show_list(),
-                Tab::Settings => {}
-            }
-        } else {
-            self.tab = Tab::Review;
-            self.message = format!("Switched to {}", self.snapshot.branch);
-        }
-        Ok(true)
-    }
-
-    fn switch_worktree(&mut self, dest: &str) -> Result<()> {
-        self.transition_worktree(dest, false)?;
-        Ok(())
-    }
-
-    fn follow_worktree(&mut self, dest: &str) -> Result<bool> {
-        self.transition_worktree(dest, true)
-    }
     fn refresh(&mut self) {
         self.generation += 1;
         self.full = true;
@@ -211,21 +122,17 @@ impl Ui {
         }
         if ev == Event::FocusGained {
             self.refresh();
-            if self.tab == Tab::Worktrees {
-                self.worktrees.request_refresh(&self.active_repo);
-            }
         }
         match self.tab {
             Tab::Files => self.files_input(ev, frame),
             Tab::Changes => self.changes_input(ev, frame),
             Tab::Review => self.review_input(ev, frame),
             Tab::Settings => self.settings_input(ev, frame),
-            Tab::Worktrees => self.worktrees_input(ev, frame),
         }
     }
 }
 
-pub async fn run(repo: String, follow_worktree: Option<std::path::PathBuf>) -> Result<()> {
+pub async fn run(repo: String) -> Result<()> {
     ensure!(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         "bb ui requires interactive input and output"
@@ -233,7 +140,6 @@ pub async fn run(repo: String, follow_worktree: Option<std::path::PathBuf>) -> R
     let mut term = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut hup = signal(SignalKind::hangup())?;
-    let mut usr1 = signal(SignalKind::user_defined1())?;
     Terminal::enter()?;
     let _guard = Terminal;
     let (tx, requests) = mpsc::channel::<(u64, String, bool, bool)>();
@@ -263,44 +169,21 @@ pub async fn run(repo: String, follow_worktree: Option<std::path::PathBuf>) -> R
         }
     });
     let mut ui = Ui {
-        active_repo: repo.clone(),
-        initial_repo: repo,
+        active_repo: repo,
         full: true,
         ..Ui::default()
     };
-    ui.worktrees.open_async(&ui.active_repo);
+    ui.changes.open(&ui.active_repo)?;
     let mut frame = view::Frame::default();
     let mut screen = view::Screen::default();
     let mut animation_tick = Instant::now();
     let mut dirty = true;
     let mut busy = false;
     let mut next = Instant::now();
-    let mut check_follow = follow_worktree.is_some();
-    let mut next_follow = Instant::now();
-    let mut last_follow_target: Option<String> = None;
     let mut last_input = Instant::now();
 
     loop {
-        if let Some(follow_path) = &follow_worktree
-            && (check_follow || Instant::now() >= next_follow)
-        {
-            let forced = check_follow;
-            check_follow = false;
-            next_follow = Instant::now() + Duration::from_millis(250);
-            if let Ok(raw) = std::fs::read_to_string(follow_path) {
-                let target = raw.trim().to_owned();
-                if !target.is_empty()
-                    && (forced || last_follow_target.as_deref() != Some(target.as_str()))
-                {
-                    last_follow_target = Some(target.clone());
-                    if let Ok(true) = ui.follow_worktree(&target) {
-                        dirty = true;
-                    }
-                }
-            }
-        }
         dirty |= ui.settings.poll(ui.tab == Tab::Settings);
-        dirty |= ui.worktrees.poll(ui.tab == Tab::Worktrees, &ui.active_repo);
         dirty |= ui.poll_review();
         if animation_tick.elapsed() >= Duration::from_millis(100) {
             dirty |= ui.animate_review();
@@ -380,8 +263,7 @@ pub async fn run(repo: String, follow_worktree: Option<std::path::PathBuf>) -> R
         if had_input {
             continue;
         }
-        let async_pending = ui.worktrees.is_loading()
-            || ui.changes.is_loading()
+        let async_pending = ui.changes.is_loading()
             || ui.settings.is_loading()
             || (ui.tab == Tab::Review && busy)
             || last_input.elapsed() < Duration::from_millis(200);
@@ -399,7 +281,6 @@ pub async fn run(repo: String, follow_worktree: Option<std::path::PathBuf>) -> R
             _ = term.recv() => break,
             _ = interrupt.recv() => break,
             _ = hup.recv() => break,
-            _ = usr1.recv() => { check_follow = true; continue; },
             res = &mut poll_stdin => {
                 if let Ok(Err(err)) = res {
                     return Err(err.into());

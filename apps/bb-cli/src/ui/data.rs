@@ -8,6 +8,7 @@ use crate::{
     store::ComparisonRecords,
 };
 use anyhow::Context as _;
+use std::collections::HashMap;
 
 pub const MODES: [Mode; 3] = [Mode::Branch, Mode::LastCommit, Mode::Uncommitted];
 

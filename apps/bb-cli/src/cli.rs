@@ -51,12 +51,8 @@ pub enum Command {
     /// bb creates state as needed. Running init again preserves reviews
     /// and the existing ID. Use --json to print the directory path and ID.
     Init,
-    /// Open the terminal UI for worktrees, files, changes, reviews and settings
-    Ui {
-        /// Follow the active worktree path written to this file
-        #[arg(long, hide = true, value_name = "PATH")]
-        follow_worktree: Option<std::path::PathBuf>,
-    },
+    /// Open the terminal UI for files, changes, reviews and settings
+    Ui,
     /// Show review status for each comparison in this worktree
     Status {
         /// Include per-file statistics

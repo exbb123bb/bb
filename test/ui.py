@@ -183,7 +183,7 @@ def resize(width, height=23):
     vterm_reset(width, height)
 
 
-def start(extra_args=()):
+def start():
     global master, slave, child, initial, stream_buf
     stream_buf = b""
     master, slave = pty.openpty()
@@ -191,9 +191,9 @@ def start(extra_args=()):
     initial = termios.tcgetattr(slave)
     env = {**os.environ, "NO_COLOR": ""}
     child = subprocess.Popen(
-        [cli, "ui", *extra_args], stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True
+        [cli, "ui"], stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True
     )
-    expect("WORKTREES", "\x1b[39m", "▎", "━", "\x1b[?2026h", "\x1b[?2026l")
+    expect("Local", "\x1b[?2026h", "\x1b[?2026l")
 
 
 def open_review():
@@ -368,11 +368,11 @@ done
 
 def tabs_and_files():
     start()
-    send("\x1b[<0;41;1M")
+    send("\x1b[<0;26;1M")
     expect("example.js:1")
-    send("\x1b[<0;4;1M")
-    expect("WORKTREES")
-    send("\x1b[<0;53;1M")
+    send("\x1b[<0;15;1M")
+    expect("Staged Changes")
+    send("\x1b[<0;38;1M")
     expect("Repository profiles")
     send("R")
     expect("example.js:1")
@@ -421,9 +421,9 @@ def tabs_and_files():
     resize(120)
     child.send_signal(signal.SIGWINCH)
     expect("\x1b[2J", "│")
-    send("W")
-    expect("WORKTREES")
-    send("\x1b[<0;19;1M")
+    send("C")
+    expect("Staged Changes")
+    send("\x1b[<0;4;1M")
     expect("/ EXAMPLE.JS")
     send("S")
     expect("Repository profiles")
@@ -431,7 +431,7 @@ def tabs_and_files():
     expect("example.js:1")
     icon_fixture.unlink()
     # Switch directly between Files and Changes without losing the Files filter.
-    send("\x1b[<0;30;1M")
+    send("\x1b[<0;15;1M")
     expect("Staged Changes")
     send("F")
     expect("/ EXAMPLE.JS")
@@ -518,265 +518,6 @@ def review_notes_fix_settings():
     result = subprocess.run(argv[argv.index("--") + 1:], capture_output=True, timeout=5)
     assert result.returncode and b"Queue changed" in result.stderr, result
     assert not list(Path.cwd().parent.glob(".bb/reviews/*/*/claim.json"))
-
-
-def worktrees_tab():
-    follow_file = home / "follow.worktree"
-    main_repo = Path.cwd().parent.resolve()
-    follow_file.write_text(f"{main_repo}\n")
-    start(["--follow-worktree", str(follow_file)])
-    send("n")
-    expect("New worktree")
-    send("wt-ui-test\r")
-    expect("Opened in Rex", "Main · Current", "wt-ui-test")
-    open_argv = json.loads(record.read_text())
-    expected_worktree = home / ".worktrees" / Path.cwd().parent.name / "wt-ui-test"
-    assert open_argv[1] == "new", open_argv
-    assert Path(open_argv[open_argv.index("--cwd") + 1]).resolve() == expected_worktree.resolve(), open_argv
-    # Live-follow into wt-ui-test while on Files tab preserves the selected tab.
-    (expected_worktree / "follow-marker.txt").write_text("hello from follow\n")
-    send("F")
-    expect("example.js")
-    follow_file.write_text(f"{expected_worktree.resolve()}\n")
-    os.kill(child.pid, signal.SIGUSR1)
-    expect("follow-marker.txt")
-    # Switching to Worktrees shows wt-ui-test as Current; following back to main switches live.
-    send("W")
-    expect(screen_pattern=r"● wt-ui-test +Current\b")
-    follow_file.write_text(f"{main_repo}\n")
-    os.kill(child.pid, signal.SIGUSR1)
-    expect("Main · Current")
-    (expected_worktree / "follow-marker.txt").unlink()
-    # Opening another worktree in Rex keeps this tab's bb ui anchored to main.
-    send("j")
-    send("\r")
-    expect("Opened in Rex", "Main · Current")
-    send("\x1b[3~")
-    expect("Remove worktree?", "Removal deletes local reviews")
-    send("\r")
-    # Removing wt-ui-test keeps selection at index 1 (the leftover local branch), so Del deletes it directly.
-    expect("Removed wt-ui-test", "Del delete")
-    assert json.loads(record.read_text()) == [
-        "window", "close", "-s", "test-session", "test-window",
-    ]
-    send("\x1b[3~")
-    expect("Delete local branch?", "wt-ui-test")
-    send("\r")
-    expect("Deleted branch wt-ui-test")
-    remaining = subprocess.run(
-        ["git", "branch", "--list", "wt-ui-test"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    assert remaining == "", remaining
-
-    # Consecutive branch deletion keeps selection on the next branch without arrow keys.
-    subprocess.run(["git", "branch", "br-del-a"], check=True)
-    subprocess.run(["git", "branch", "br-del-b"], check=True)
-    send("u")
-    expect("br-del-a", "br-del-b")
-    send("j")
-    expect("Del delete")
-    send("\x1b[3~")
-    expect("Delete local branch?", "br-del-a")
-    send("\r")
-    expect("Deleted branch br-del-a")
-    send("\x1b[3~")
-    expect("Delete local branch?", "br-del-b")
-    send("\r")
-    expect("Deleted branch br-del-b")
-    remaining_pair = subprocess.run(
-        ["git", "branch", "--list", "br-del-a", "br-del-b"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    assert remaining_pair == "", remaining_pair
-
-    # Create a second worktree with a commit, verify dirty-main guard, then merge & close its tab.
-    send("n")
-    expect("New worktree")
-    send("wt-ui-merge\r")
-    expect("Opened in Rex", "Main · Current", "wt-ui-merge")
-    merge_wt = home / ".worktrees" / Path.cwd().parent.name / "wt-ui-merge"
-    (merge_wt / "merged.txt").write_text("merged from tui\n")
-    subprocess.run(["git", "-C", str(merge_wt), "add", "merged.txt"], check=True)
-    subprocess.run(["git", "-C", str(merge_wt), "commit", "-m", "add merged"], check=True)
-    send("j")
-    send("\r")
-    expect("Opened in Rex", "Main · Current")
-    send("M")
-    expect("Merge worktree?", "wt-ui-merge → main", "has uncommitted changes")
-    send("\x1b")
-    expect("WORKTREES")
-    subprocess.run(["git", "commit", "-m", "commit staged fixture"], check=True)
-    send("u")
-    expect("Refreshed")
-    # Confirmation must not switch silently from GitHub to a local merge.
-    gh = home / "gh"
-    gh.write_text('#!/bin/sh\ncat "$HOME/prs"\n')
-    gh.chmod(0o755)
-    subprocess.run(["git", "remote", "add", "origin", "https://github.com/org/demo"], check=True)
-    head = subprocess.check_output(["git", "rev-parse", "wt-ui-merge"], text=True).strip()
-    prs = home / "prs"
-    prs.write_text(json.dumps([{
-        "number": 42, "base": {"ref": "main"},
-        "head": {"ref": "wt-ui-merge", "sha": head, "repo": {"full_name": "org/demo"}},
-    }]))
-    send("M")
-    expect("via GitHub PR #42")
-    prs.write_text("[]")
-    send("Y")
-    expect("GitHub PR changed")
-    assert merge_wt.exists()
-    send("\x1b")
-    expect("WORKTREES")
-    send("M")
-    expect("Merge worktree?", "wt-ui-merge → main", "merge & remove", "Removal deletes local reviews")
-    send("Y")
-    expect("Merged wt-ui-merge into main")
-    assert not merge_wt.exists()
-    assert (Path("..") / "merged.txt").read_text() == "merged from tui\n"
-    assert json.loads(record.read_text()) == [
-        "window", "close", "-s", "test-session", "merge-window",
-    ]
-    send("\x1b")
-    send("q")
-    restored()
-
-
-def worktrees_dashboard():
-    main_repo = Path.cwd().parent.resolve()
-    # Commit the fixture's staged file so main is clean and diverged branches can be created cleanly.
-    subprocess.run(["git", "-C", str(main_repo), "commit", "-m", "commit fixture"], check=True)
-
-    # Create two linked worktrees + one unchecked local branch.
-    wt_conflict = home / "wt-conflict"
-    wt_clean = home / "wt-clean"
-    subprocess.run(
-        ["git", "-C", str(main_repo), "worktree", "add", "-b", "feat/ahead-dirty", str(wt_conflict)],
-        check=True,
-    )
-    (wt_conflict / "example.js").write_text("const x = 10;\nconst y = 20;\nconst z = 30;\n")
-    subprocess.run(["git", "-C", str(wt_conflict), "add", "example.js"], check=True)
-    subprocess.run(["git", "-C", str(wt_conflict), "commit", "-m", "feat edit example"], check=True)
-    (wt_conflict / "extra.js").write_text("export const a = 1;\n")
-    subprocess.run(["git", "-C", str(wt_conflict), "add", "extra.js"], check=True)
-    subprocess.run(["git", "-C", str(wt_conflict), "commit", "-m", "feat add extra"], check=True)
-    # Leave dirty tracked edits (+2 -1) in wt_conflict.
-    (wt_conflict / "extra.js").write_text("export const a = 2;\nexport const b = 3;\n")
-
-    # Advance main with a conflicting edit to example.js (makes wt_conflict 2 ahead, 1 behind + conflict).
-    (main_repo / "example.js").write_text("const x = 999;\n")
-    subprocess.run(["git", "-C", str(main_repo), "add", "example.js"], check=True)
-    subprocess.run(["git", "-C", str(main_repo), "commit", "-m", "main edit example"], check=True)
-
-    # Create a clean worktree 1 commit ahead of the new main (no conflicts, no reviews yet).
-    # Also set up a matching .worktreeinclude file to verify dashboard include count refreshes after copying.
-    (main_repo / ".gitignore").write_text("local-secret.env\n")
-    (main_repo / ".worktreeinclude").write_text("local-secret.env\n")
-    (main_repo / "local-secret.env").write_text("SECRET=1\n")
-    subprocess.run(["git", "-C", str(main_repo), "add", ".gitignore", ".worktreeinclude"], check=True)
-    subprocess.run(["git", "-C", str(main_repo), "commit", "-m", "add worktreeinclude"], check=True)
-
-    subprocess.run(
-        ["git", "-C", str(main_repo), "worktree", "add", "-b", "feat/clean-ready", str(wt_clean)],
-        check=True,
-    )
-    (wt_clean / "example.js").write_text("const x = 999;\nconst clean = 1;\n")
-    subprocess.run(["git", "-C", str(wt_clean), "add", "example.js"], check=True)
-    subprocess.run(["git", "-C", str(wt_clean), "commit", "-m", "add clean change"], check=True)
-
-    # Save a review profile, run a real branch review on wt_clean, and dismiss its finding so
-    # wt_clean has a verified current review with 0 open findings even when providers are absent.
-    subprocess.run(
-        [cli, "config", "set", "review", "--runner", "codex"],
-        check=True,
-        capture_output=True,
-    )
-    rev_out = subprocess.check_output(
-        [cli, "review", "run", "one", "--mode", "branch", "--json"],
-        cwd=str(wt_clean),
-        text=True,
-    )
-    rev_data = json.loads(rev_out)
-    for finding in rev_data.get("findings", []):
-        subprocess.run(
-            [
-                cli,
-                "findings",
-                "update",
-                finding["key"],
-                "--mode",
-                "branch",
-                "--scope",
-                rev_data["scope"],
-                "--mark",
-                "dismissed",
-            ],
-            cwd=str(wt_clean),
-            check=True,
-            capture_output=True,
-        )
-
-    # Unchecked local branch kept separate from active worktrees.
-    subprocess.run(["git", "-C", str(main_repo), "branch", "br-unchecked"], check=True)
-
-    subprocess.run([cli, "review", "run", "one", "--mode", "branch"],
-                   cwd=wt_conflict, check=True, capture_output=True)
-
-    # Launch with no provider login (strip fake provider CLIs from PATH).
-    no_providers = home / "no-providers"
-    no_providers.mkdir()
-    orig_path = os.environ["PATH"]
-    os.environ["PATH"] = f"{no_providers}:/usr/bin:/bin"
-    try:
-        start()
-    finally:
-        os.environ["PATH"] = orig_path
-
-    # Bind each branch to its exact Sync, Changes, and Review values on the same row,
-    # and verify the unchecked branch appears under LOCAL BRANCHES.
-    expect(
-        "Branch",
-        "Sync",
-        "Changes",
-        "Activity",
-        "Review",
-        screen_pattern=(
-            r"● feat/clean-ready\s+↑1\s+✓ Clean\s+\S+(?:\s+\S+)?\s+✓ current"
-            r"[\s\S]*● feat/ahead-dirty\s+↑2 ↓2\s+\+2 -1\s+\S+(?:\s+\S+)?\s+1 open"
-            r"[\s\S]*LOCAL BRANCHES \(1\)[\s\S]*○ br-unchecked"
-        ),
-    )
-
-    # Navigate to wt-clean: verified current branch review -> Local merge ready, 0 copied -> copy -> 1 copied.
-    send("j")
-    expect("Local merge ready into main", "0 copied")
-    send("i")
-    expect("Worktree includes", "0 files")
-    send("c")
-    expect("Copied 1 include file")
-    send("\x1b")
-    expect("1 copied")
-
-    # Dirty main checkout -> refresh detects main checkout blocker on the selected linked worktree.
-    (main_repo / "example.js").write_text("const x = 1000;\n")
-    send("u")
-    expect("Main checkout has uncommitted changes")
-    subprocess.run(["git", "-C", str(main_repo), "checkout", "--", "example.js"], check=True)
-
-    # Edit wt_clean -> refresh flips its review from ✓ current to stale.
-    (wt_clean / "example.js").write_text("const x = 999;\nconst clean = 2;\n")
-    send("u")
-    expect(screen_pattern=r"● feat/clean-ready\s+↑1\s+\+1 -1\s+\S+(?:\s+\S+)?\s+stale")
-
-    # Navigate to wt-conflict -> predicted conflict & uncommitted changes blockers.
-    send("j")
-    expect("Predicted conflict: example.js", "Uncommitted changes")
-    send("q")
-    restored()
 
 
 def stale_draft_and_herdr_fix():
@@ -876,7 +617,6 @@ def detached_review_and_delete():
 def changes_commit_and_lines():
     # Commit the staged version through the editor, leaving a newer edit on disk.
     start()
-    send("C")
     expect("Staged Changes")
     send("u")
     expect("Changes updated")
@@ -990,8 +730,6 @@ SCENARIOS = {
     "settings_usage": settings_usage,
     "tabs_and_files": tabs_and_files,
     "review_notes_fix_settings": review_notes_fix_settings,
-    "worktrees_tab": worktrees_tab,
-    "worktrees_dashboard": worktrees_dashboard,
     "stale_draft_and_herdr_fix": stale_draft_and_herdr_fix,
     "detached_review_and_delete": detached_review_and_delete,
     "changes_commit_and_lines": changes_commit_and_lines,
