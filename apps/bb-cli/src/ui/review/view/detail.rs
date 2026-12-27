@@ -104,12 +104,12 @@ fn draw_no_reviewers(f: &mut Frame, pane_w: usize, pane_h: usize) {
             false,
         ),
         (
-            "  Repo:   .claude/agents/ · .codex/agents/ · .agents/agents/",
+            "  Project   .claude/agents/ · .codex/agents/ · .agents/agents/",
             MUTED,
             false,
         ),
         (
-            "  Global: ~/.claude/agents/ · ~/.codex/agents/ · ~/.gemini/config/agents/",
+            "  User      ~/.claude/agents/ · ~/.codex/agents/ · ~/.gemini/config/agents/",
             MUTED,
             false,
         ),

@@ -1222,7 +1222,7 @@ pub fn assess_merge_readiness(
                 }
             }
             Metric::Unavailable(reason) => {
-                unavailables.push(format!("Review DB unavailable ({reason})"));
+                unavailables.push(format!("Review state unavailable ({reason})"));
             }
         }
         match &sum.divergence {
@@ -1810,12 +1810,12 @@ mod tests {
 
         // Individual unavailable states
         let unavail_db = WorktreeSummary {
-            review: Metric::Unavailable("db locked".into()),
+            review: Metric::Unavailable("cannot read review.json".into()),
             ..ready_sum.clone()
         };
         assert!(matches!(
             assess_merge_readiness(&wt, "/repo", "/repo", Some(&unavail_db), Some(&detail), Some(&clean_main)),
-            MergeReadiness::Unavailable { reasons, .. } if reasons.iter().any(|r| r.contains("Review DB unavailable"))
+            MergeReadiness::Unavailable { reasons, .. } if reasons.iter().any(|r| r.contains("Review state unavailable"))
         ));
 
         let unavail_sync = WorktreeSummary {

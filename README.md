@@ -164,7 +164,7 @@ Fix previews include hidden reviewers and exclude unavailable paths. Review the 
 
 Press **S** or click Settings to edit the saved review and fix profiles (runner, model, and effort). These apply across worktrees of this repository and can also be edited with `bb config`.
 
-Below the profiles, **Usage** displays current Codex, Claude, and AGY quota windows (percent used and reset countdowns) using each provider CLI's existing login. Providers without usable quotas are hidden.
+The **Provider quotas** panel displays current Codex, Claude, and AGY quota windows (percent used and reset countdowns) using each provider CLI's existing login. Providers without usable quotas are hidden.
 
 ## CLI reference
 

@@ -458,6 +458,11 @@ mod tests {
             draw(&mut frame, &st),
             "Space toggle branch · X force remove · Esc cancel"
         );
+        assert!(
+            frame
+                .render_text()
+                .contains("Removal deletes local reviews, findings and notes.")
+        );
 
         st.block_reason = Some("Worktree is locked".into());
         assert_eq!(draw(&mut frame, &st), "Esc cancel");

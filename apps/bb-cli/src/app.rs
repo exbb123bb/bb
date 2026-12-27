@@ -242,7 +242,7 @@ pub fn dispatch(args: &Cli) -> Result<(Value, bool)> {
             );
             ensure!(
                 !agents.is_empty(),
-                "No reviewers installed. Add a Markdown file with `ai-review: reviewer` frontmatter to a repo (.claude/agents/, .codex/agents/, .agents/agents/) or global (~/.claude/agents/, ~/.codex/agents/, ~/.gemini/config/agents/) agents directory."
+                "No reviewers installed. Add a Markdown file with `ai-review: reviewer` frontmatter to a project directory (.claude/agents/, .codex/agents/, .agents/agents/) or a user directory (~/.claude/agents/, ~/.codex/agents/, ~/.gemini/config/agents/)."
             );
             let selected = agents
                 .iter()

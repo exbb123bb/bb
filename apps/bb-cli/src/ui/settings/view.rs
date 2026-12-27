@@ -194,7 +194,10 @@ fn draw_usage(f: &mut Frame, usage: &mut Usage, x: usize, top: usize, avail_w: u
         if !rows.is_empty() {
             rows.push(UsageRow::Blank);
         }
-        rows.push(UsageRow::Provider(format!("{} usage", provider.name())));
+        rows.push(UsageRow::Provider(format!(
+            "{} quota used",
+            provider.name()
+        )));
         for limit in limits {
             let percent = limit.percent();
             let (filled, track, color) = usage_bar_parts(percent, bar_w);
@@ -216,9 +219,9 @@ fn draw_usage(f: &mut Frame, usage: &mut Usage, x: usize, top: usize, avail_w: u
     }
     if rows.is_empty() || usage.loading() {
         let status = if usage.loading() {
-            "Refreshing usage…"
+            "Refreshing quotas…"
         } else {
-            "No usage available."
+            "No quota data available."
         };
         rows.push(UsageRow::Status(status.to_owned()));
     }
@@ -295,7 +298,7 @@ impl Settings {
                         2,
                         0,
                         split.saturating_sub(3),
-                        "Review & Fix profiles",
+                        "Repository profiles",
                         BLUE,
                         None,
                     );
@@ -303,7 +306,7 @@ impl Settings {
                         split + 3,
                         0,
                         w.saturating_sub(split + 4),
-                        "Usage",
+                        "Provider quotas",
                         BLUE,
                         None,
                     );
@@ -318,7 +321,7 @@ impl Settings {
                     let avail_w = w.saturating_sub(ux + 2);
                     draw_usage(f, &mut self.usage, ux, MENU_TOP, avail_w);
                 } else {
-                    f.dialog_title("Review & Fix profiles", BLUE);
+                    f.dialog_title("Repository profiles", BLUE);
                     draw_profiles(f, self, profiles, w.min(68), w);
                     if f.usage_height() > 0 {
                         f.surface(Plain);
@@ -327,7 +330,7 @@ impl Settings {
                             2,
                             NARROW_USAGE_HEADER,
                             w.saturating_sub(4),
-                            "Usage",
+                            "Provider quotas",
                             BLUE,
                             None,
                         );
@@ -337,9 +340,9 @@ impl Settings {
                     }
                 }
                 if self.usage.loading() {
-                    "Enter edit · Refreshing usage… · PgUp/PgDn scroll usage"
+                    "Enter edit · Refreshing quotas… · PgUp/PgDn scroll quotas"
                 } else {
-                    "Enter edit · u refresh usage · PgUp/PgDn scroll usage"
+                    "Enter edit · u refresh quotas · PgUp/PgDn scroll quotas"
                 }
             }
             Panel::ConfigPick => {
@@ -496,7 +499,7 @@ mod tests {
         assert!(out_wide.contains("Effort"));
         assert!(out_wide.contains("claude (env: codex)"));
         assert!(out_wide.contains("opus"));
-        assert!(out_wide.contains("No usage available."));
+        assert!(out_wide.contains("No quota data available."));
         assert!(out_wide.contains("┬"));
         assert!(out_wide.contains("│"));
         // Row 0 is at frame y = 3 (screen y = 5), Row 3 is at frame y = 8 (screen y = 10).
@@ -515,7 +518,7 @@ mod tests {
         settings.draw(&mut narrow, &profiles);
         let out_narrow = narrow.render_text();
         assert!(out_narrow.contains("claude (env: codex)"));
-        assert!(out_narrow.contains("No usage available."));
+        assert!(out_narrow.contains("No quota data available."));
         assert!(!out_narrow.contains("┬"));
         assert_eq!(narrow.hit(5, 5), Some(Hit::Row(0)));
         assert_eq!(narrow.hit(5, 10), Some(Hit::Row(3)));
