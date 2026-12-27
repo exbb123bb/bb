@@ -29,9 +29,11 @@ Install the CLI from your local checkout using Cargo:
 bb --version
 ```
 
-The script runs `cargo install --path apps/bb-cli --locked` from the checkout.
-Cargo installs `bb` to `~/.cargo/bin` by default. This executable includes the
-terminal UI, which you launch with `bb ui`.
+The script uses Cargo to build this checkout and replace `~/.local/bin/bb`.
+Set `CARGO_INSTALL_ROOT` to choose another prefix. For example,
+`CARGO_INSTALL_ROOT="$HOME/.cargo" ./install.sh` installs to `~/.cargo/bin/bb`.
+Use `command -v bb` to check which copy your shell runs. Launch the terminal UI
+with `bb ui`.
 
 To install directly from GitHub with Cargo:
 
