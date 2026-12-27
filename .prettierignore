@@ -4,3 +4,7 @@ package-lock.json
 Cargo.lock
 *.md
 LICENSE
+
+apps/bb-ui/target/
+apps/bb-ui/gen/
+apps/bb-ui/web/dist/

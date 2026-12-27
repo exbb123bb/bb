@@ -36,13 +36,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
-name = "bb"
+name = "bb-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bb-core",
+ "bb-tui",
+ "chrono",
+ "clap",
+ "nix",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "unicode-width",
+]
+
+[[package]]
+name = "bb-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
- "clap",
- "crossterm",
  "nix",
  "regex",
  "rusqlite",
@@ -53,8 +70,24 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
- "unicode-width",
  "uuid",
+]
+
+[[package]]
+name = "bb-tui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bb-core",
+ "chrono",
+ "crossterm",
+ "nix",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "unicode-width",
 ]
 
 [[package]]

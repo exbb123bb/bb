@@ -14,6 +14,23 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  bbui-web:
+    name: bbui web
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/bb-ui/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/bb-ui/web/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+
   check:
     name: Check
     runs-on: ubuntu-latest
@@ -26,24 +43,16 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2.9.3
 
-      - uses: actions/setup-node@v7.2.0
-        with:
-          node-version: 24
-          cache: npm
+      - name: Check formatting and lint Rust
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --locked --all-targets -- -D warnings
 
-      - run: npm ci
-
-      - name: Lint Rust, JS, formatting, and Python
-        run: npm run lint
-
-      - name: Run Rust unit tests
-        run: cargo test --locked --all-targets
+      - name: Run unit, integration, and PTY tests
+        run: cargo test --workspace --locked --all-targets
 
       - name: Build debug binary
         run: cargo build --locked
-
-      - name: Run integration and PTY tests
-        run: node --test --test-concurrency=2 test/*.test.js
 
       - name: Check ADRs
         run: ./target/debug/bb adr check

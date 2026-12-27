@@ -79,16 +79,29 @@ jobs:
           import re
           from pathlib import Path
 
-          for filename in ("Cargo.toml", "Cargo.lock"):
-              path = Path(filename)
+          version = os.environ["PACKAGE_VERSION"]
+
+          def set_version(text, pattern):
               updated, count = re.subn(
-                  r'(?m)^(name = "bb"\nversion = ")[^"\n]+("$)',
-                  lambda match: match[1] + os.environ["PACKAGE_VERSION"] + match[2],
-                  path.read_text(),
+                  pattern,
+                  lambda match: match[1] + version + match[2],
+                  text,
               )
               if count != 1:
-                  raise SystemExit(f"Expected one bb package version in {filename}")
-              path.write_text(updated)
+                  raise SystemExit(f"Expected one version matching {pattern}")
+              return updated
+
+          manifest = Path("Cargo.toml")
+          manifest.write_text(set_version(
+              manifest.read_text(), r'(?m)^(\[workspace\.package\]\nversion = ")[^"\n]+("$)'
+          ))
+          lock = Path("Cargo.lock")
+          lockfile = lock.read_text()
+          for package in ("bb-cli", "bb-core", "bb-tui"):
+              lockfile = set_version(
+                  lockfile, rf'(?m)^(name = "{package}"\nversion = ")[^"\n]+("$)'
+              )
+          lock.write_text(lockfile)
           PYTHON
 
       - name: Build release binary

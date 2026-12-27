@@ -2,8 +2,8 @@
 status: proposed
 date: 2026-12-26
 scope:
-  - src/worktree/merge.rs
-  - src/worktree/merge/**
+  - crates/bb-core/src/worktree/merge.rs
+  - crates/bb-core/src/worktree/merge/**
 tags: []
 author: agent:codex
 supersedes: []

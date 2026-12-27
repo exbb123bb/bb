@@ -1,0 +1,37 @@
+---
+status: proposed
+date: 2026-12-27
+scope:
+  - Cargo.toml
+  - apps/**
+  - crates/**
+tags: []
+author: agent:codex
+supersedes: []
+---
+
+# Split bb into Cargo packages
+
+## Context
+
+The terminal and command-line clients share Git, review, and storage operations. The
+desktop client uses the grouped CLI and JSON contract and has a separate macOS build.
+
+## Decision
+
+Use a Cargo workspace with `bb-cli`, `bb-tui`, and `bb-core`. Keep command parsing,
+dispatch, and output in `bb-cli`. Build a single `bb` executable that embeds
+`bb-tui` and runs it through `bb ui`. Both packages use `bb-core` directly.
+Keep the Tauri desktop package under `apps/bb-ui` with its own lockfile and
+continue to invoke `bb --json` for domain operations.
+
+## Rejected Alternatives
+
+- A separate TUI executable would add an installation step and change how terminal actions launch child commands.
+- Making Tauri a workspace member would include its dependency graph in the workspace lockfile and include it in workspace-wide checks.
+
+## Consequences
+
+The default build still produces `target/release/bb`. Install locally from
+`apps/bb-cli` and run Rust unit tests with `cargo test --workspace`. The desktop
+app keeps its existing bundle name and installation requirements.

@@ -11,6 +11,8 @@ A fast, single-binary Rust CLI and terminal UI for Git worktrees, changes, Archi
 
 Worktrees, Files, Changes, and ADRs require only Git except for merging with a GitHub origin, which also requires an authenticated GitHub CLI (`gh`). AI reviews and fixes require at least one authenticated provider CLI (`claude`, `codex`, or `agy`).
 
+For the macOS desktop client, see [bbui](apps/bb-ui/README.md).
+
 ## Prerequisites
 
 - **Git**
@@ -23,13 +25,13 @@ Worktrees, Files, Changes, and ADRs require only Git except for merging with a G
 Install directly from GitHub with Cargo:
 
 ```sh
-cargo install --git https://github.com/exbb123bb/bb.git --locked
+cargo install --git https://github.com/exbb123bb/bb.git --locked bb-cli
 ```
 
 Or build and install from a local checkout:
 
 ```sh
-cargo install --path . --locked
+cargo install --path apps/bb-cli --locked
 ```
 
 Or build a release binary directly:
@@ -298,32 +300,29 @@ For an existing session, call `bb fix claim REVIEWER/ID@REVISION --json`, delive
 
 ## Storage
 
-The [schema](src/store/schema.sql) uses strict tables, foreign keys, and WAL on local storage. A comparison belongs to a repository path, branch, and mode. Each reviewer keeps one successful result. Usage accumulates per attempt and status selects only the most recent batch. Scope and revision tokens are opaque.
+The [schema](crates/bb-core/src/store/schema.sql) uses strict tables, foreign keys, and WAL on local storage. A comparison belongs to a repository path, branch, and mode. Each reviewer keeps one successful result. Usage accumulates per attempt and status selects only the most recent batch. Scope and revision tokens are opaque.
 
 ## Development
 
-Run the full check suite (Rust formatting/clippy, JS/Python lint, Rust unit tests, black-box integration tests, PTY UI tests, and ADR checks; requires Node 24 and Python 3):
-
-```sh
-npm ci
-npm run check
-npm run fix
-```
-
-Or run Rust and test commands directly:
+From the repository root, run the same checks as CI:
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --all-targets
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo test --workspace --locked --all-targets
 cargo build --locked
-node --test test/*.test.js
 ./target/debug/bb adr check
 ```
 
+The workspace tests require Git, Bash, and Python 3 for the PTY harness and a fake provider.
+Cargo runs the CLI integration tests in `apps/bb-cli/tests/` against the `bb` binary it
+builds for the suite. Run that suite alone with `cargo test -p bb-cli --test integration`.
+Run `cargo fmt --all` to apply Rust formatting. The desktop frontend's npm commands
+are in the [bbui guide](apps/bb-ui/README.md).
+
 ### Architecture
 
-- **CLI & dispatch**: `src/cli.rs` (arguments), `src/domain.rs` and `src/error.rs` (typed domain/error codes), `src/app.rs` (dispatch), and `src/output/` (`review.rs`, `worktree.rs`, `adr.rs`).
-- **Git & hosts**: `src/git/` (`exec.rs`, `rev.rs`, `diff.rs`) and `src/host/` (optional adapters for Rex, Herdr, and terminal emulators).
-- **Subsystems**: `src/worktree/`, `src/changes/`, `src/adr/`, `src/jobs.rs`, `src/review/`, `src/fix/`, `src/store/`, and `src/providers/`.
-- **Terminal UI**: `src/ui/` (one directory per tab), `ui/navigation.rs` (tab order and shortcuts), `ui/mod.rs` (event loop and checkout switching), `ui/components/`, `ui/frame/`, `ui/theme.rs`, and `ui/data.rs`.
+- [bb-cli](apps/bb-cli) builds the `bb` executable and owns argument parsing, command dispatch, text and JSON output, and exit codes.
+- [bb-core](crates/bb-core) provides shared operations for Git, worktrees, ADRs, changes, reviews, and jobs. It also owns storage, provider protocols, and terminal host adapters.
+- [bb-tui](apps/bb-tui) owns terminal rendering, input, and session state. The CLI runs it in process through `bb ui`.
+- [bb-ui](apps/bb-ui) is the macOS desktop client. It invokes `bb` with `--json` for shared operations and has a separate Tauri build and lockfile.
