@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/bb-cli", "apps/bb-tui", "crates/bb-core"]
+members = ["apps/bb-cli", "crates/bb-core"]
 default-members = ["apps/bb-cli"]
 exclude = ["apps/bb-ui"]
 resolver = "3"
@@ -12,7 +12,6 @@ repository = "https://github.com/exbb123bb/bb"
 
 [workspace.dependencies]
 bb-core = { path = "crates/bb-core" }
-bb-tui = { path = "apps/bb-tui" }
 anyhow = "1"
 chrono = { version = "0.4.46", default-features = false, features = ["std"] }
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }

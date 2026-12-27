@@ -19,9 +19,10 @@ desktop client uses the grouped CLI and JSON contract and has a separate macOS b
 
 ## Decision
 
-Use a Cargo workspace with `bb-cli`, `bb-tui`, and `bb-core`. Keep command parsing,
-dispatch, and output in `bb-cli`. Build a single `bb` executable that embeds
-`bb-tui` and runs it through `bb ui`. Both packages use `bb-core` directly.
+Use a Cargo workspace with `bb-cli` and `bb-core`. Keep command parsing, dispatch,
+output, and the terminal interface in `bb-cli`, with shared operations in
+`bb-core`. Build a single `bb` executable that runs the terminal interface
+through `bb ui`.
 Keep the Tauri desktop package under `apps/bb-ui` with its own lockfile and
 continue to invoke `bb --json` for domain operations.
 

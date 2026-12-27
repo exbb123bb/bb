@@ -329,5 +329,5 @@ are in the [bbui guide](apps/bb-ui/README.md).
 
 - [bb-cli](apps/bb-cli) builds the `bb` executable and owns argument parsing, command dispatch, text and JSON output, and exit codes.
 - [bb-core](crates/bb-core) provides shared operations for Git, worktrees, ADRs, changes, reviews, and jobs. It also owns storage, provider protocols, and terminal host adapters.
-- [bb-tui](apps/bb-tui) is the Rust library for terminal rendering, input, and session state. `bb-cli` links it into the `bb` executable.
+  Its [`ui` module](apps/bb-cli/src/ui) owns terminal rendering, input, and session state.
 - [bb-ui](apps/bb-ui) is the macOS desktop client. It invokes `bb` with `--json` for shared operations and has a separate Tauri build and lockfile.

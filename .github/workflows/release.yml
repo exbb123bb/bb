@@ -97,7 +97,7 @@ jobs:
           ))
           lock = Path("Cargo.lock")
           lockfile = lock.read_text()
-          for package in ("bb-cli", "bb-core", "bb-tui"):
+          for package in ("bb-cli", "bb-core"):
               lockfile = set_version(
                   lockfile, rf'(?m)^(name = "{package}"\nversion = ")[^"\n]+("$)'
               )

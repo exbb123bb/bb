@@ -41,9 +41,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bb-core",
- "bb-tui",
  "chrono",
  "clap",
+ "crossterm",
  "nix",
  "regex",
  "rusqlite",
@@ -71,23 +71,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
-]
-
-[[package]]
-name = "bb-tui"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bb-core",
- "chrono",
- "crossterm",
- "nix",
- "regex",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "unicode-width",
 ]
 
 [[package]]
