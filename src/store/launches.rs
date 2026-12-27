@@ -21,7 +21,7 @@ pub(crate) fn ticket_on(db: &Connection, scope: &str, kind: &str, time: u64) -> 
         "INSERT INTO ui_launches VALUES(?,?,?,'Starting',?)
          ON CONFLICT(scope,kind) DO UPDATE SET token=excluded.token,message='Starting',expires=excluded.expires
          WHERE ui_launches.expires<=? OR ui_launches.message!='Starting'",
-        params![scope, kind, token, time + TICKET_LIFETIME, time],
+        params![scope, kind, token, i64::try_from(time + TICKET_LIFETIME)?, i64::try_from(time)?],
     )?;
     ensure!(
         count == 1,
@@ -35,7 +35,13 @@ pub fn started(db: &Connection, token: &str, scope: &str, kind: &str) -> Result<
     let count = db.execute(
         "UPDATE ui_launches SET message='Running',expires=?
          WHERE token=? AND scope=? AND kind=? AND message='Starting' AND expires>?",
-        params![time + TICKET_LIFETIME, token, scope, kind, time],
+        params![
+            i64::try_from(time + TICKET_LIFETIME)?,
+            token,
+            scope,
+            kind,
+            i64::try_from(time)?
+        ],
     )?;
     ensure!(count == 1, "Invalid or expired launch. Refresh and retry.");
     Ok(())
@@ -52,7 +58,7 @@ pub(crate) fn finish_on(db: &Connection, token: &str, message: &str, time: u64) 
         "UPDATE ui_launches SET message=?,expires=? WHERE token=?",
         params![
             super::truncate_message(message),
-            time + MESSAGE_LIFETIME,
+            i64::try_from(time + MESSAGE_LIFETIME)?,
             token
         ],
     )?;
@@ -67,7 +73,9 @@ pub fn messages(
     let mut query =
         db.prepare_cached("SELECT kind,message FROM ui_launches WHERE scope=? AND expires>?")?;
     Ok(query
-        .query_map(params![scope, time], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .query_map(params![scope, i64::try_from(time)?], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
         .collect::<rusqlite::Result<_>>()?)
 }
 

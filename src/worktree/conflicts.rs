@@ -237,7 +237,10 @@ impl ConflictCache {
     ) {
         let entry = CacheEntry {
             conflict,
-            conflicted_paths_hex: conflicted_paths.iter().map(|p| hex_encode(p)).collect(),
+            conflicted_paths_hex: conflicted_paths
+                .iter()
+                .map(|p| crate::hex::encode(p))
+                .collect(),
             last_used,
         };
         self.data.entries.insert(key.clone(), entry.clone());
@@ -331,20 +334,12 @@ fn cache_path(main_path: &str) -> Option<PathBuf> {
         .ok()
         .and_then(|p| p.to_str().map(str::to_owned))
         .unwrap_or_else(|| main_path.to_owned());
-    let digest = format!("{:x}", Sha256::digest(canonical.as_bytes()));
+    let digest = crate::hex::encode(&Sha256::digest(canonical.as_bytes()));
     Some(
         PathBuf::from(home)
             .join(".local/state/bb/worktree-conflicts")
             .join(format!("{digest}.json")),
     )
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        let _ = write!(out, "{b:02x}");
-    }
-    out
 }
 
 fn hex_decode(hex: &str) -> Option<Vec<u8>> {
@@ -588,7 +583,7 @@ fn read_merge_config_state(main_path: &Path) -> MergeConfigState {
             hasher.update(b"\0");
         }
     }
-    let digest = format!("{:x}", hasher.finalize());
+    let digest = crate::hex::encode(&hasher.finalize());
     MergeConfigState {
         fingerprint: digest[..16].to_owned(),
         allow_cache: !parsed.has_external_driver,

@@ -124,7 +124,7 @@ impl Db {
                 FROM findings WHERE comparison_id IN selected
              ) f",
         )?;
-        let mut summary = stmt.query_row(params![path, branch, time], |row| {
+        let mut summary = stmt.query_row(params![path, branch, i64::try_from(time)?], |row| {
             let latest_reviewed_at = row
                 .get::<_, Option<i64>>(8)?
                 .and_then(|v| u64::try_from(v).ok());
@@ -132,14 +132,14 @@ impl Db {
                 .get::<_, Option<i64>>(9)?
                 .and_then(|v| u64::try_from(v).ok());
             Ok(ReviewSummary {
-                open_findings: row.get(0)?,
-                queued_findings: row.get(1)?,
-                fixing_findings: row.get(2)?,
-                critical_findings: row.get(3)?,
-                running_jobs: row.get(4)?,
-                failed_jobs: row.get(5)?,
-                completed_reviews: row.get(6)?,
-                active_fixes: row.get(7)?,
+                open_findings: super::get_unsigned(row, 0)?,
+                queued_findings: super::get_unsigned(row, 1)?,
+                fixing_findings: super::get_unsigned(row, 2)?,
+                critical_findings: super::get_unsigned(row, 3)?,
+                running_jobs: super::get_unsigned(row, 4)?,
+                failed_jobs: super::get_unsigned(row, 5)?,
+                completed_reviews: super::get_unsigned(row, 6)?,
+                active_fixes: super::get_unsigned(row, 7)?,
                 latest_activity_at: latest_reviewed_at.max(latest_usage_at),
                 latest_runner: row.get(10)?,
                 active_phase: row.get(11)?,

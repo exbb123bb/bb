@@ -43,7 +43,7 @@ fn migrate_to_v4(tx: &Connection) -> Result<()> {
                     cid: row.get(1)?,
                     reviewer: row.get(2)?,
                     phase: row.get(3)?,
-                    expires_at: row.get(4)?,
+                    expires_at: super::get_unsigned(row, 4)?,
                     repo: row.get(5)?,
                     branch: row.get(6)?,
                     mode: row.get(7)?,
@@ -85,6 +85,7 @@ fn migrate_to_v4(tx: &Connection) -> Result<()> {
             } else {
                 ("failed", Some(UPGRADE_INTERRUPTED))
             };
+            let sql_time = i64::try_from(time)?;
             let inserted = insert_job.execute(params![
                 row.id,
                 scope,
@@ -93,15 +94,15 @@ fn migrate_to_v4(tx: &Connection) -> Result<()> {
                 state,
                 row.phase,
                 row.id,
-                time,
-                time,
-                time,
-                time,
-                row.expires_at,
+                sql_time,
+                sql_time,
+                sql_time,
+                sql_time,
+                i64::try_from(row.expires_at)?,
                 error,
             ])?;
             if inserted == 1 {
-                insert_event.execute(params![row.id, state, time, row.phase, error])?;
+                insert_event.execute(params![row.id, state, sql_time, row.phase, error])?;
             }
         }
         tx.execute_batch("DROP TABLE review_jobs;")?;
@@ -154,7 +155,7 @@ pub(super) fn initialize(db: &mut Connection, path: &Path) -> Result<()> {
         tx.prepare("SELECT scope,data FROM reviews LIMIT 0")?;
         let temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
         let source = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        source.backup("main", temp.path(), None)?;
+        source.backup("main", temp.path(), rusqlite::backup::NO_PROGRESS)?;
         let mut backup = path.as_os_str().to_owned();
         backup.push(".bak");
         temp.persist_noclobber(&backup)

@@ -54,13 +54,12 @@ pub(crate) fn context_from_summary(
 fn context_with_diff(db: &Db, target: Target, agent: Agent, diff: String) -> Context {
     use sha1::{Digest, Sha1};
     let len = target.base.len() + diff.len();
-    let hash = format!(
-        "{:x}",
-        Sha1::new()
+    let hash = crate::hex::encode(
+        &Sha1::new()
             .chain_update(format!("blob {len}\0"))
             .chain_update(&target.base)
             .chain_update(&diff)
-            .finalize()
+            .finalize(),
     );
     let diff_paths = git::paths(&diff, &[]);
     let file_count = diff_paths.len();
@@ -240,7 +239,7 @@ fn compute_coverage<'a>(
         }
         hasher.update(b"\x1f");
     }
-    let digest = format!("{:x}", hasher.finalize());
+    let digest = crate::hex::encode(&hasher.finalize());
     let fingerprint = digest[..16].to_owned();
 
     let reviewer_exclusions = reviewer_exclusions_raw

@@ -54,13 +54,13 @@ fn decode_job(row: &Row<'_>) -> rusqlite::Result<JobRecord> {
             rusqlite::Error::FromSqlConversionFailure(8, rusqlite::types::Type::Text, e.into())
         })?,
         timestamps: JobTimestamps {
-            queued_at: row.get(9)?,
-            started_at: row.get(10)?,
-            updated_at: row.get(11)?,
-            finished_at: row.get(12)?,
-            lease_expires_at: row.get(13)?,
-            cancel_requested_at: row.get(14)?,
-            cancel_confirmed_at: row.get(15)?,
+            queued_at: super::get_unsigned(row, 9)?,
+            started_at: super::get_optional_unsigned(row, 10)?,
+            updated_at: super::get_unsigned(row, 11)?,
+            finished_at: super::get_optional_unsigned(row, 12)?,
+            lease_expires_at: super::get_unsigned(row, 13)?,
+            cancel_requested_at: super::get_optional_unsigned(row, 14)?,
+            cancel_confirmed_at: super::get_optional_unsigned(row, 15)?,
         },
         error: row.get(16)?,
         log,
@@ -84,7 +84,7 @@ fn decode_event(row: &Row<'_>) -> rusqlite::Result<JobEvent> {
             rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, e.into())
         })?,
         kind,
-        timestamp: row.get(3)?,
+        timestamp: super::get_unsigned(row, 3)?,
         phase: row.get(4)?,
         message: row.get(5)?,
     })
@@ -106,7 +106,7 @@ pub(super) fn insert_event_on(
     .execute(params![
         job_id,
         kind.as_str(),
-        timestamp,
+        i64::try_from(timestamp)?,
         phase,
         truncated.as_deref()
     ])?;
@@ -132,7 +132,10 @@ pub(super) fn expire_jobs_on(
          RETURNING id",
     )?;
     let expired: Vec<String> = stmt
-        .query_map(params![time, kind_str, scope_key, target_key], |r| r.get(0))?
+        .query_map(
+            params![i64::try_from(time)?, kind_str, scope_key, target_key],
+            |r| r.get(0),
+        )?
         .collect::<rusqlite::Result<_>>()?;
     let mut out = Vec::with_capacity(expired.len());
     for id in expired {
@@ -151,7 +154,7 @@ pub(super) fn has_expired_open_jobs_on(conn: &Connection, time: u64) -> Result<b
                   AND lease_expires_at < ?1
             )",
         )?
-        .query_row([time], |r| r.get(0))?)
+        .query_row([i64::try_from(time)?], |r| r.get(0))?)
 }
 
 pub(super) fn enqueue_job_on(
@@ -186,7 +189,12 @@ fn enqueue_job_without_expire_on(
         )",
         )?
         .query_row(
-            params![spec.kind.as_str(), &spec.scope_key, &spec.target_key, time],
+            params![
+                spec.kind.as_str(),
+                &spec.scope_key,
+                &spec.target_key,
+                i64::try_from(time)?
+            ],
             |row| row.get(0),
         )?;
     if active {
@@ -214,8 +222,8 @@ fn enqueue_job_without_expire_on(
         spec.comparison_id,
         &spec.initial_phase,
         lease_token.as_str(),
-        time,
-        lease_expires_at,
+        i64::try_from(time)?,
+        i64::try_from(lease_expires_at)?,
         log_path,
         log_label,
     ])?;
@@ -256,7 +264,7 @@ pub(super) fn start_job_on(
                 lease.job_id.as_str(),
                 lease.lease_token.as_str(),
                 comparison_filter,
-                time
+                i64::try_from(time)?
             ],
             |r| r.get(0),
         )
@@ -278,7 +286,7 @@ pub(super) fn start_job_on(
                AND lease_expires_at >= ?1",
         )?
         .execute(params![
-            time,
+            i64::try_from(time)?,
             phase,
             lease.job_id.as_str(),
             lease.lease_token.as_str()
@@ -322,7 +330,7 @@ pub(super) fn record_progress_on(
         )?
         .execute(params![
             phase,
-            time,
+            i64::try_from(time)?,
             lease.job_id.as_str(),
             lease.lease_token.as_str()
         ])?;
@@ -366,7 +374,7 @@ pub(super) fn attach_log_on(
         .execute(params![
             &log.path,
             log.label.as_deref(),
-            time,
+            i64::try_from(time)?,
             lease.job_id.as_str(),
             lease.lease_token.as_str(),
         ])?;
@@ -393,8 +401,8 @@ pub(super) fn renew_lease_on(
                AND lease_expires_at >= ?2",
         )?
         .execute(params![
-            new_expires,
-            time,
+            i64::try_from(new_expires)?,
+            i64::try_from(time)?,
             lease.job_id.as_str(),
             lease.lease_token.as_str(),
         ])?;
@@ -433,8 +441,8 @@ pub(super) fn check_lease_on(
                 r.get(0)?,
                 r.get(1)?,
                 r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
+                super::get_unsigned(r, 3)?,
+                super::get_optional_unsigned(r, 4)?,
                 r.get(5)?,
             ))
         })
@@ -488,9 +496,10 @@ pub(super) fn request_cancel_job_on(
                AND lease_expires_at >= ?1
              RETURNING target_key",
         )?
-        .query_row(params![time, job_id, kind_str, comparison_filter], |row| {
-            row.get(0)
-        })
+        .query_row(
+            params![i64::try_from(time)?, job_id, kind_str, comparison_filter],
+            |row| row.get(0),
+        )
         .optional()?;
     let Some(target_key) = target_key else {
         return Ok(None);
@@ -530,9 +539,10 @@ pub(super) fn request_cancel_slot_on(
          RETURNING id, target_key",
     )?;
     let cancelled: Vec<(String, String)> = stmt
-        .query_map(params![time, kind.as_str(), scope_key, target_key], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?
+        .query_map(
+            params![i64::try_from(time)?, kind.as_str(), scope_key, target_key],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?
         .collect::<rusqlite::Result<_>>()?;
     let mut results = Vec::with_capacity(cancelled.len());
     for (id, target) in cancelled {
@@ -567,7 +577,7 @@ pub(super) fn confirm_cancelled_on(conn: &Connection, lease: &JobLease, time: u6
                AND cancel_requested_at IS NOT NULL",
         )?
         .execute(params![
-            time,
+            i64::try_from(time)?,
             lease.job_id.as_str(),
             lease.lease_token.as_str()
         ])?;
@@ -611,7 +621,7 @@ pub(super) fn complete_succeeded_on(
                AND lease_expires_at >= ?1",
         )?
         .execute(params![
-            time,
+            i64::try_from(time)?,
             lease.job_id.as_str(),
             lease.lease_token.as_str(),
             cid,
@@ -654,7 +664,7 @@ pub(super) fn complete_failed_on(
                AND lease_expires_at >= ?1",
         )?
         .execute(params![
-            time,
+            i64::try_from(time)?,
             &truncated,
             lease.job_id.as_str(),
             lease.lease_token.as_str()
@@ -691,7 +701,7 @@ pub(super) fn complete_timed_out_on(
                AND lease_expires_at < ?1",
         )?
         .execute(params![
-            time,
+            i64::try_from(time)?,
             lease.job_id.as_str(),
             lease.lease_token.as_str()
         ])?;
@@ -762,7 +772,7 @@ pub(super) fn active_review_jobs_on(
            AND cancel_requested_at IS NULL
            AND lease_expires_at >= ?2",
     )?;
-    let rows = query.query_map(params![cid, time], |r| {
+    let rows = query.query_map(params![cid, i64::try_from(time)?], |r| {
         Ok((r.get(0)?, r.get(1)?, r.get(2)?))
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -798,7 +808,7 @@ fn active_job_for_slot_on(
     Ok(conn
         .prepare_cached(&sql)?
         .query_row(
-            params![kind.as_str(), scope_key, target_key, time],
+            params![kind.as_str(), scope_key, target_key, i64::try_from(time)?],
             decode_job,
         )
         .optional()?)
@@ -822,7 +832,10 @@ fn list_active_jobs_on(
          ORDER BY queued_at ASC, id ASC"
     );
     let mut stmt = conn.prepare_cached(&sql)?;
-    let rows = stmt.query_map(params![kind.as_str(), scope_key, time], decode_job)?;
+    let rows = stmt.query_map(
+        params![kind.as_str(), scope_key, i64::try_from(time)?],
+        decode_job,
+    )?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 

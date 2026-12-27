@@ -25,20 +25,18 @@ pub(crate) fn is_zero_oid(oid: &str) -> bool {
 fn git_blob_oid(bytes: &[u8], sha256: bool) -> String {
     let header = format!("blob {}\0", bytes.len());
     if sha256 {
-        format!(
-            "{:x}",
-            Sha256::new()
+        crate::hex::encode(
+            &Sha256::new()
                 .chain_update(header.as_bytes())
                 .chain_update(bytes)
-                .finalize()
+                .finalize(),
         )
     } else {
-        format!(
-            "{:x}",
-            Sha1::new()
+        crate::hex::encode(
+            &Sha1::new()
                 .chain_update(header.as_bytes())
                 .chain_update(bytes)
-                .finalize()
+                .finalize(),
         )
     }
 }
@@ -409,7 +407,7 @@ fn parse_raw_prefix<'a>(repo: &str, base: &str, bytes: &'a [u8]) -> (DiffSummary
     }
 
     let summary = DiffSummary {
-        hash: format!("{:x}", hasher.finalize()),
+        hash: crate::hex::encode(&hasher.finalize()),
         file_count: paths.len(),
         paths,
     };

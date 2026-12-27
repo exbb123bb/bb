@@ -134,7 +134,7 @@ impl Target {
     pub fn scope(&self) -> String {
         use sha2::{Digest, Sha256};
         let identity = format!("{}\0{}\0{}", self.repo, self.branch, self.mode.as_str());
-        format!("{:x}", Sha256::digest(identity))
+        crate::hex::encode(&Sha256::digest(identity))
     }
 }
 

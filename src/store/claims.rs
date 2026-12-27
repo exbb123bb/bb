@@ -8,7 +8,7 @@ use std::collections::HashSet;
 pub(crate) fn require_available(conn: &Connection, comparison: i64) -> Result<()> {
     conn.execute(
         "DELETE FROM fix_claims WHERE comparison_id = ?1 AND expires_at <= ?2",
-        params![comparison, now()],
+        params![comparison, i64::try_from(now())?],
     )?;
     let active = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM fix_claims WHERE comparison_id = ?)",
@@ -28,7 +28,7 @@ pub(crate) fn insert(
 ) -> Result<()> {
     conn.execute(
         "INSERT INTO fix_claims (id, comparison_id, expires_at) VALUES (?1, ?2, ?3)",
-        params![id, comparison, until],
+        params![id, comparison, i64::try_from(until)?],
     )?;
     let mut add = conn.prepare(
         "INSERT INTO fix_items (claim_id, reviewer, finding_id, content_version, decision_version)
@@ -52,7 +52,12 @@ pub(crate) fn renew(store: &Store, id: &str, lease: u64) -> Result<()> {
         let updated = conn.execute(
             "UPDATE fix_claims SET expires_at = ?1
              WHERE id = ?2 AND comparison_id = ?3 AND expires_at > ?4",
-            params![time + lease, id, comparison, time],
+            params![
+                i64::try_from(time + lease)?,
+                id,
+                comparison,
+                i64::try_from(time)?
+            ],
         )?;
         ensure!(updated == 1, "Fix claim expired");
         Ok(())
@@ -69,7 +74,7 @@ pub(crate) fn complete(
         let active = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM fix_claims
              WHERE id = ?1 AND comparison_id = ?2 AND expires_at > ?3)",
-            params![id, comparison, now()],
+            params![id, comparison, i64::try_from(now())?],
             |row| row.get::<_, bool>(0),
         )?;
         ensure!(active, "Fix claim expired");
@@ -160,7 +165,7 @@ mod tests {
             Ok(conn.query_row(
                 "SELECT expires_at FROM fix_claims WHERE id='claim-1'",
                 [],
-                |r| r.get(0),
+                |r| super::super::get_unsigned(r, 0),
             )?)
         })?;
         assert!(expires > future);
