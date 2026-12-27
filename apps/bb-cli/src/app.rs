@@ -54,7 +54,7 @@ pub fn dispatch(args: &Cli) -> Result<(Value, bool)> {
             !args.json && args.mode.is_none() && args.scope.is_none() && args.ui_launch.is_none(),
             "bb ui takes no options"
         );
-        block_on(bb_tui::run(repo, follow_worktree.clone()))?;
+        block_on(crate::ui::run(repo, follow_worktree.clone()))?;
         return ok(Value::Null);
     }
     let (branch, head) = git::branch_and_head(&repo)?;

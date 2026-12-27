@@ -22,16 +22,21 @@ For the macOS desktop client, see [bbui](apps/bb-ui/README.md).
 
 ## Install
 
-Install directly from GitHub with Cargo:
+Install the CLI from your local checkout using Cargo:
+
+```sh
+./install.sh
+bb --version
+```
+
+The script runs `cargo install --path apps/bb-cli --locked` from the checkout.
+Cargo installs `bb` to `~/.cargo/bin` by default. This executable includes the
+terminal UI, which you launch with `bb ui`.
+
+To install directly from GitHub with Cargo:
 
 ```sh
 cargo install --git https://github.com/exbb123bb/bb.git --locked bb-cli
-```
-
-Or build and install from a local checkout:
-
-```sh
-cargo install --path apps/bb-cli --locked
 ```
 
 Or build a release binary directly:
@@ -324,5 +329,5 @@ are in the [bbui guide](apps/bb-ui/README.md).
 
 - [bb-cli](apps/bb-cli) builds the `bb` executable and owns argument parsing, command dispatch, text and JSON output, and exit codes.
 - [bb-core](crates/bb-core) provides shared operations for Git, worktrees, ADRs, changes, reviews, and jobs. It also owns storage, provider protocols, and terminal host adapters.
-- [bb-tui](apps/bb-tui) owns terminal rendering, input, and session state. The CLI runs it in process through `bb ui`.
+  Its [`ui` module](apps/bb-cli/src/ui) owns terminal rendering, input, and session state.
 - [bb-ui](apps/bb-ui) is the macOS desktop client. It invokes `bb` with `--json` for shared operations and has a separate Tauri build and lockfile.

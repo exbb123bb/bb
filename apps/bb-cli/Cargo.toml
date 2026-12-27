@@ -14,16 +14,17 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 bb-core.workspace = true
-bb-tui.workspace = true
 chrono.workspace = true
 clap.workspace = true
+crossterm.workspace = true
+nix.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 tokio.workspace = true
 unicode-width.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
-nix.workspace = true
-regex.workspace = true
+bb-core = { workspace = true, features = ["test-support"] }
 rusqlite.workspace = true
