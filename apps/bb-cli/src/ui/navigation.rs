@@ -4,9 +4,9 @@ use super::{
 };
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum Tab {
-    #[default]
     Worktrees,
     Files,
+    #[default]
     Changes,
     Review,
     Settings,

@@ -193,7 +193,7 @@ def start(extra_args=()):
     child = subprocess.Popen(
         [cli, "ui", *extra_args], stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True
     )
-    expect("WORKTREES", "\x1b[39m", "▎", "━", "\x1b[?2026h", "\x1b[?2026l")
+    expect("Local", "\x1b[39m", "\x1b[?2026h", "\x1b[?2026l")
 
 
 def open_review():
@@ -525,6 +525,8 @@ def worktrees_tab():
     main_repo = Path.cwd().parent.resolve()
     follow_file.write_text(f"{main_repo}\n")
     start(["--follow-worktree", str(follow_file)])
+    send("W")
+    expect("Main · Current")
     send("n")
     expect("New worktree")
     send("wt-ui-test\r")
@@ -736,6 +738,7 @@ def worktrees_dashboard():
     finally:
         os.environ["PATH"] = orig_path
 
+    send("W")
     # Bind each branch to its exact Sync, Changes, and Review values on the same row,
     # and verify the unchecked branch appears under LOCAL BRANCHES.
     expect(
@@ -876,8 +879,8 @@ def detached_review_and_delete():
 def changes_commit_and_lines():
     # Commit the staged version through the editor, leaving a newer edit on disk.
     start()
-    send("C")
-    expect("Staged Changes")
+    if "Staged Changes" not in vterm_text():
+        expect("Staged Changes")
     send("u")
     expect("Changes updated")
     assert subprocess.check_output(["git", "ls-files", "--stage", "../example.js"]) == b""
