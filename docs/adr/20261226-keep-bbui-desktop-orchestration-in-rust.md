@@ -16,7 +16,7 @@ bb owns worktree creation, review scopes, findings and decision records. A macOS
 
 ## Decision
 
-Use Tauri 2 with a bundled web view and typed Rust commands. Rust manages repository access, inbox state, local Codex processes and transcripts. Use a native folder picker (rfd) to register repositories. Invoke the installed bb executable for domain operations and Git for read-only file previews. Render text and collect gestures in the web view. Do not query bb's private database or embed a terminal. Keep the desktop build separate so installing bb does not require a macOS SDK or web view.
+Use Tauri 2 with a bundled web view and typed Rust commands. Rust manages repository access, inbox state, local Codex processes and transcripts. Use a native folder picker (rfd) to register repositories. Invoke the installed bb executable through its JSON CLI contract for domain operations and use Git for read-only file previews. Render text and collect gestures in the web view. Do not embed a terminal. Keep the desktop build separate so installing bb does not require a macOS SDK or web view.
 
 ## Rejected Alternatives
 

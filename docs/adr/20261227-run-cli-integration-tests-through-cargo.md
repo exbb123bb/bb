@@ -23,7 +23,8 @@ its own JavaScript toolchain.
 
 Run the CLI integration suite under Cargo using the executable supplied through
 `CARGO_BIN_EXE_bb`. Keep the existing Python PTY harness and call it from the Rust
-suite. Use isolated temporary repositories, databases and provider fixtures.
+suite. Use isolated temporary repositories, homes, state directories and provider
+fixtures.
 Run the desktop frontend build and tests from `apps/bb-ui/web`.
 
 ## Rejected Alternatives

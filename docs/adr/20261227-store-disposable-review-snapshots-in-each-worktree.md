@@ -27,7 +27,7 @@ Keep each mode and branch in a separate directory under `.bb/reviews/`. Bind the
 
 Lock the worktree state during mutations. Recheck document digests and atomically replace changed files. Journal multi-file writes in `.pending.json` for replay on the next access. Publish the comparison manifest last. Only a matching live lease can replace results. Cancellation removes ownership immediately. Claims match both content and decision versions.
 
-Keep profiles, temporary launch tickets and cached conflict simulations in the main checkout's ignored state directory. Preserve cache keys and eviction policy. This changes the location described in the earlier conflict cache proposal. The shared job history proposal is unnecessary for current review operations.
+Keep profiles, temporary launch tickets and cached conflict simulations in the main checkout's ignored state directory.
 
 ## Rejected Alternatives
 
