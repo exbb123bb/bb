@@ -28,13 +28,6 @@ pub enum ErrorCode {
     SymlinkEscape,
     InvalidDate,
     InvalidTitle,
-    InvalidAdr,
-    AdrNotFound,
-    AmbiguousAdrId,
-    AdrExists,
-    InvalidAdrDir,
-    SymlinkAdrDir,
-    SymlinkAdrFile,
 }
 
 impl ErrorCode {
@@ -63,13 +56,6 @@ impl ErrorCode {
             Self::SymlinkEscape => "symlink_escape",
             Self::InvalidDate => "invalid_date",
             Self::InvalidTitle => "invalid_title",
-            Self::InvalidAdr => "invalid_adr",
-            Self::AdrNotFound => "adr_not_found",
-            Self::AmbiguousAdrId => "ambiguous_adr_id",
-            Self::AdrExists => "adr_exists",
-            Self::InvalidAdrDir => "invalid_adr_dir",
-            Self::SymlinkAdrDir => "symlink_adr_dir",
-            Self::SymlinkAdrFile => "symlink_adr_file",
         }
     }
 }
@@ -138,13 +124,6 @@ mod tests {
             ErrorCode::SymlinkEscape,
             ErrorCode::InvalidDate,
             ErrorCode::InvalidTitle,
-            ErrorCode::InvalidAdr,
-            ErrorCode::AdrNotFound,
-            ErrorCode::AmbiguousAdrId,
-            ErrorCode::AdrExists,
-            ErrorCode::InvalidAdrDir,
-            ErrorCode::SymlinkAdrDir,
-            ErrorCode::SymlinkAdrFile,
         ];
         for code in all {
             assert_eq!(serde_json::to_value(code).unwrap(), code.as_str());

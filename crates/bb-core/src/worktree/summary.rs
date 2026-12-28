@@ -1,5 +1,4 @@
 use crate::{
-    adr::AdrCache,
     changes::status::parse_numstat,
     domain::{Agent, Mode},
     git::{self, GitCmd},
@@ -732,7 +731,6 @@ fn verify_review_records(
     };
     let by_name: HashMap<&str, &reviewers::Reviewer> =
         installed.iter().map(|r| (r.name.as_str(), r)).collect();
-    let adr_cache = AdrCache::load(&wt.path);
 
     let branch_name = wt.branch.as_deref().unwrap_or("HEAD");
     let head = wt.head.as_deref().filter(|h| !git::is_zero_oid(h));
@@ -768,8 +766,7 @@ fn verify_review_records(
         if rec.base != *live_base || !tree_matches || rec.hash != live_diff.hash {
             return Metric::Available(ReviewMatch::Stale);
         }
-        let expected_cfg =
-            review::signature_for_diff(agent, reviewer_def, &live_diff.paths, &adr_cache);
+        let expected_cfg = review::signature_for(agent, reviewer_def);
         if rec.config_hash != expected_cfg {
             return Metric::Available(ReviewMatch::Stale);
         }
@@ -2114,8 +2111,7 @@ mod tests {
             .iter()
             .find(|r| r.name == "reviewer-demo")
             .unwrap();
-        let adr_cache = AdrCache::load(&wt_str);
-        let cfg_sig = review::signature_for_diff(&agent, demo_rev, &diff.paths, &adr_cache);
+        let cfg_sig = review::signature_for(&agent, demo_rev);
 
         // Branch review saved with a pinned tracked_tree MUST match live Mode::Branch (tree=None)!
         let branch_rec = vec![ReviewedRecord {
@@ -2162,7 +2158,7 @@ mod tests {
             git::target_at_head(&wt_str, "feat/rev", Mode::LastCommit, Some(&head)).unwrap();
         let lc_diff =
             git::diff_summary(&wt_str, &lc_target.base, lc_target.tree.as_deref()).unwrap();
-        let lc_sig = review::signature_for_diff(&agent, demo_rev, &lc_diff.paths, &adr_cache);
+        let lc_sig = review::signature_for(&agent, demo_rev);
         let lc_rec = vec![ReviewedRecord {
             mode: Mode::LastCommit,
             reviewer: "reviewer-demo".into(),

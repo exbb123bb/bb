@@ -1,5 +1,3 @@
-#[path = "cases/adr.rs"]
-mod adr;
 mod common;
 #[path = "cases/review/mod.rs"]
 mod review;

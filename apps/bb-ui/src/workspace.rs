@@ -220,26 +220,11 @@ pub fn inspect(path: &str) -> Result<Value, String> {
         Err(error) => errors.push(error),
     }
     let files = changed_files(&tracked, &local);
-    let mut adr_args = vec!["adr", "match", "--"];
-    adr_args.extend(files.keys().copied());
-    let decisions = match bb_json(path, &adr_args) {
-        Ok(records) => items(&records["adrs"])
-            .iter()
-            .map(|adr| json!({"title": adr["title"], "status": adr["status"]}))
-            .collect::<Vec<_>>(),
-        Err(error) => {
-            if !errors.contains(&error) {
-                errors.push(error);
-            }
-            Vec::new()
-        }
-    };
     let files = files
         .into_iter()
         .map(|(path, status)| json!({"path": path, "status": status}))
         .collect::<Vec<_>>();
-    let mut result =
-        json!({"files": files, "findings": findings, "scope": scope, "decisions": decisions});
+    let mut result = json!({"files": files, "findings": findings, "scope": scope});
     if !errors.is_empty() {
         result["error"] = json!(errors.join("\n"));
     }

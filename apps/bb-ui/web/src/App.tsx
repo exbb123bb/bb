@@ -128,7 +128,7 @@ export default function App() {
     if (!path) return;
     let live = true;
     invoke<Inspection>("inspect", { path })
-      .catch((error): Inspection => ({ error: String(error), scope: "", files: [], findings: [], decisions: [] }))
+      .catch((error): Inspection => ({ error: String(error), scope: "", files: [], findings: [] }))
       .then((value) => {
         if (live) setData({ path, value });
       });

@@ -21,7 +21,7 @@ const invoke = vi.fn((command: string, args: Record<string, unknown>) => {
         },
       ];
     case "inspect":
-      return { files: [{ path: "hello.ts", status: "M" }], findings: [], decisions: [], scope: "test" };
+      return { files: [{ path: "hello.ts", status: "M" }], findings: [], scope: "test" };
     case "diff":
       return "+hello world";
     case "models":

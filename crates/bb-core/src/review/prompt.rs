@@ -1,7 +1,7 @@
 use super::plan::Job;
 use crate::domain::Context;
 use crate::findings::items;
-use crate::{adr, git};
+use crate::git;
 use anyhow::Result;
 use serde_json::json;
 use std::fs::OpenOptions;
@@ -19,20 +19,14 @@ pub(super) fn source(
     incremental: bool,
     dir: Option<&TempDir>,
 ) -> Result<String> {
-    let mut text = source_for(
+    source_for(
         &ctx.diff,
         &ctx.target.base,
         ctx.target.tree.as_deref(),
         job,
         incremental,
         dir,
-    )?;
-    let changed = git::paths(&ctx.diff, &job.exclude);
-    if let Some(block) = adr::review_prompt_block(&ctx.target.repo, &changed) {
-        text.push('\n');
-        text.push_str(&block);
-    }
-    Ok(text)
+    )
 }
 
 pub(super) fn source_for(

@@ -5,8 +5,8 @@ mod terminal;
 mod ui;
 
 use bb_core::{
-    adr, changes, config, domain, error, findings, fix, git, host, providers, review, reviewers,
-    status, store, worktree,
+    changes, config, domain, error, findings, fix, git, host, providers, review, reviewers, status,
+    store, worktree,
 };
 
 use clap::Parser;

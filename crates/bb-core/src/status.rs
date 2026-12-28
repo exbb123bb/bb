@@ -1,5 +1,4 @@
 use crate::{
-    adr,
     domain::Filter,
     domain::{Agent, Context, Mode, Target},
     git::{self, DiffSummary},
@@ -145,7 +144,6 @@ pub struct SnapshotInputs<'a> {
     pub records: ComparisonRecords,
     pub unavailable: &'a HashSet<String>,
     pub untracked_files: &'a [String],
-    pub adr_cache: &'a adr::AdrCache,
 }
 
 fn compute_coverage<'a>(
@@ -154,7 +152,6 @@ fn compute_coverage<'a>(
     untracked_files: &'a [String],
     agents: &'a [Reviewer],
     current_reviewers: &HashSet<&str>,
-    adr_cache: &adr::AdrCache,
     include_paths: bool,
 ) -> Coverage<'a> {
     use sha2::{Digest, Sha256};
@@ -169,16 +166,11 @@ fn compute_coverage<'a>(
     sorted_diff.sort_unstable();
     sorted_diff.dedup();
 
-    let active_agents: Vec<&'a Reviewer> = agents
-        .iter()
-        .filter(|agent| review::is_reviewer_eligible(&agent.name, adr_cache.has_dir()))
-        .collect();
-
     let mut eligible_covered = vec![false; sorted_diff.len()];
     let mut reviewed_covered = vec![false; sorted_diff.len()];
     let mut reviewer_exclusions_raw: Vec<(&'a str, Vec<&'a str>)> = Vec::new();
 
-    for agent in &active_agents {
+    for agent in agents {
         let is_current = current_reviewers.contains(agent.name.as_str());
         if agent.ignore_paths.is_empty() {
             eligible_covered.fill(true);
@@ -204,7 +196,7 @@ fn compute_coverage<'a>(
         }
     }
 
-    let excluded_all: Vec<&'a str> = if active_agents.is_empty() {
+    let excluded_all: Vec<&'a str> = if agents.is_empty() {
         Vec::new()
     } else {
         sorted_diff
@@ -289,16 +281,7 @@ pub fn snapshot_with_cache(
                 description: &agent.description,
                 running: job.is_some(),
                 ran: result.is_some(),
-                stale: result.is_some_and(|r| {
-                    !review::current_with_cache(
-                        ctx,
-                        agent,
-                        &r.hash,
-                        &r.config,
-                        diff_paths,
-                        inputs.adr_cache,
-                    )
-                }),
+                stale: result.is_some_and(|r| !review::current(ctx, agent, &r.hash, &r.config)),
                 phase: job.map(|j| j.phase.as_str()),
                 job: job.filter(|_| inputs.ui).map(|j| j.id.as_str()),
                 failure: inputs
@@ -332,7 +315,6 @@ pub fn snapshot_with_cache(
         inputs.untracked_files,
         agents,
         &current_reviewers,
-        inputs.adr_cache,
         inputs.files || inputs.ui,
     );
     Ok(serde_json::to_value(Snapshot {
@@ -366,18 +348,16 @@ pub fn snapshot(
         .iter()
         .filter_map(|item| item.file.clone())
         .collect();
-    let (unavailable, untracked_files, adr_cache) = std::thread::scope(|s| {
+    let (unavailable, untracked_files) = std::thread::scope(|s| {
         let untracked_h = s.spawn(|| git::untracked(&ctx.target.repo, &paths));
         let untracked_all_h = ctx
             .target
             .mode
             .includes_working_tree()
             .then(|| s.spawn(|| git::untracked_files(&ctx.target.repo)));
-        let adr_cache = adr::AdrCache::load(&ctx.target.repo);
         (
             untracked_h.join().unwrap(),
             untracked_all_h.map_or_else(|| Ok(Vec::new()), |h| h.join().unwrap()),
-            adr_cache,
         )
     });
     let unavailable = unavailable?;
@@ -393,7 +373,6 @@ pub fn snapshot(
             records,
             unavailable: &unavailable,
             untracked_files: &untracked_files,
-            adr_cache: &adr_cache,
         },
     )
 }
@@ -468,8 +447,8 @@ pub fn worktree_at(
         .any(|(m, res)| res.is_ok() && m.includes_working_tree());
 
     // Run distinct git diffs (raw summary when `--files` is false, full diff+raw when true),
-    // ADR loading, review record fetches, and untracked checks concurrently.
-    let (diff_results, records_by_mode, unavailable_res, untracked_files_res, adr_cache) =
+    // Fetch review records and check untracked files concurrently.
+    let (diff_results, records_by_mode, unavailable_res, untracked_files_res) =
         std::thread::scope(|s| {
             let diff_handles: Vec<_> = diff_keys
                 .iter()
@@ -487,7 +466,6 @@ pub fn worktree_at(
                 .collect();
             let untracked_all_handle =
                 need_untracked.then(|| s.spawn(|| git::untracked_files(repo)));
-            let adr_handle = s.spawn(|| adr::AdrCache::load(repo));
 
             let mut records_by_mode: HashMap<Mode, Result<ComparisonRecords>> = HashMap::new();
             let mut all_paths = Vec::new();
@@ -525,14 +503,7 @@ pub fn worktree_at(
                 .collect();
             let untracked_files_res =
                 untracked_all_handle.map_or_else(|| Ok(Vec::new()), |h| h.join().unwrap());
-            let adr_cache = adr_handle.join().unwrap();
-            (
-                diffs,
-                records_by_mode,
-                untracked_res,
-                untracked_files_res,
-                adr_cache,
-            )
+            (diffs, records_by_mode, untracked_res, untracked_files_res)
         });
 
     type DiffKey = (String, Option<String>);
@@ -580,7 +551,6 @@ pub fn worktree_at(
                     records,
                     unavailable: &unavailable,
                     untracked_files: &untracked_files,
-                    adr_cache: &adr_cache,
                 },
             )
         });
@@ -769,10 +739,6 @@ mod tests {
 
     #[test]
     fn coverage_distinguishes_untracked_and_glob_exclusions_and_scopes_last_commit() -> Result<()> {
-        let repo = init_git_repo()?;
-        let repo_str = repo.path().to_string_lossy().into_owned();
-        let adr_cache = adr::AdrCache::load(&repo_str);
-
         let diff_paths = vec![
             "src/app.rs".to_owned(),
             "README.md".to_owned(),
@@ -783,8 +749,7 @@ mod tests {
         r_bugs.ignore_paths = vec!["*.md".into(), "docs/**".into()];
         let mut r_docs = reviewer("reviewer-docs");
         r_docs.ignore_paths = vec!["src/**".into(), "docs/**".into()];
-        let r_adr = reviewer("reviewer-adr");
-        let all_current = HashSet::from(["reviewer-bugs", "reviewer-docs", "reviewer-adr"]);
+        let all_current = HashSet::from(["reviewer-bugs", "reviewer-docs"]);
         let only_bugs = HashSet::from(["reviewer-bugs"]);
         let none_current: HashSet<&str> = HashSet::new();
 
@@ -793,9 +758,8 @@ mod tests {
             Mode::Uncommitted,
             &diff_paths,
             &untracked,
-            &[r_bugs.clone(), r_docs.clone(), r_adr.clone()],
+            &[r_bugs.clone(), r_docs.clone()],
             &none_current,
-            &adr_cache,
             false,
         ))?;
         assert_eq!(unrun["trackedCount"], 3);
@@ -807,21 +771,19 @@ mod tests {
             Mode::Uncommitted,
             &diff_paths,
             &untracked,
-            &[r_bugs.clone(), r_docs.clone(), r_adr.clone()],
+            &[r_bugs.clone(), r_docs.clone()],
             &only_bugs,
-            &adr_cache,
             false,
         ))?;
         assert_eq!(partial_current["reviewedCount"], 1);
 
-        // Both active reviewers current -> reviewer-adr is inactive without docs/adr/, so docs/guide.md stays excluded.
+        // Both reviewers are current, so docs/guide.md stays excluded.
         let compact = serde_json::to_value(compute_coverage(
             Mode::Uncommitted,
             &diff_paths,
             &untracked,
-            &[r_bugs.clone(), r_docs.clone(), r_adr.clone()],
+            &[r_bugs.clone(), r_docs.clone()],
             &all_current,
-            &adr_cache,
             false,
         ))?;
         assert_eq!(compact["trackedCount"], 3);
@@ -846,9 +808,8 @@ mod tests {
             Mode::Uncommitted,
             &diff_paths,
             &renamed_untracked,
-            &[r_bugs.clone(), r_docs.clone(), r_adr.clone()],
+            &[r_bugs.clone(), r_docs.clone()],
             &all_current,
-            &adr_cache,
             false,
         ))?;
         assert_ne!(renamed["fingerprint"].as_str().unwrap(), fp_before);
@@ -867,7 +828,6 @@ mod tests {
             &[],
             &[r_swap_a, r_all.clone()],
             &none_current,
-            &adr_cache,
             false,
         ))?;
         let fp_b = serde_json::to_value(compute_coverage(
@@ -876,7 +836,6 @@ mod tests {
             &[],
             &[r_swap_b, r_all],
             &none_current,
-            &adr_cache,
             false,
         ))?;
         assert_eq!(fp_a["excludedCount"], fp_b["excludedCount"]);
@@ -888,9 +847,8 @@ mod tests {
             Mode::Branch,
             &diff_paths,
             &untracked,
-            &[r_bugs.clone(), r_docs.clone(), r_adr.clone()],
+            &[r_bugs.clone(), r_docs.clone()],
             &all_current,
-            &adr_cache,
             true,
         ))?;
         assert_eq!(detailed["untrackedFiles"], json!(["src/new_module.rs"]));
@@ -903,23 +861,6 @@ mod tests {
             ])
         );
 
-        // Creating docs/adr activates unrestricted reviewer-adr, covering docs/guide.md.
-        std::fs::create_dir_all(repo.path().join("docs/adr"))?;
-        let adr_cache_with_dir = adr::AdrCache::load(&repo_str);
-        assert!(adr_cache_with_dir.has_dir());
-        let with_adr = serde_json::to_value(compute_coverage(
-            Mode::Branch,
-            &diff_paths,
-            &untracked,
-            &[r_bugs.clone(), r_docs.clone(), r_adr],
-            &all_current,
-            &adr_cache_with_dir,
-            true,
-        ))?;
-        assert_eq!(with_adr["reviewedCount"], 3);
-        assert_eq!(with_adr["excludedCount"], 0);
-        assert_eq!(with_adr["excludedFiles"], json!([]));
-
         // Historical commit review (LastCommit) stays scoped to the commit: 0 untracked files,
         // while still reporting glob exclusions for the commit's tracked files.
         let commit_cov = serde_json::to_value(compute_coverage(
@@ -928,7 +869,6 @@ mod tests {
             &untracked,
             &[r_bugs.clone()],
             &only_bugs,
-            &adr_cache,
             true,
         ))?;
         assert_eq!(commit_cov["trackedCount"], 3);
@@ -948,7 +888,6 @@ mod tests {
             &untracked,
             &[],
             &none_current,
-            &adr_cache,
             false,
         ))?;
         assert_eq!(no_reviewers["trackedCount"], 3);
