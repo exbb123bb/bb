@@ -1,4 +1,3 @@
-mod adr;
 mod review;
 mod worktree;
 
@@ -37,7 +36,6 @@ pub(crate) fn write_output(
     match command {
         Command::Init => writeln!(out, "{} · {}", text(&v["path"]), text(&v["id"])),
         Command::Worktree(w) => worktree::print(w, v, out, err),
-        Command::Adr(a) => adr::print(&a.command, v, out, err),
         Command::Status { .. } => review::print_status(v, out),
         Command::Review(Review::Run { .. }) | Command::Findings(Findings::List(_)) => {
             review::print_findings(v, out, err)
@@ -67,7 +65,7 @@ pub(crate) fn write_output(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::{AdrCommand, Choose, Filter, Overrides, Selection, Worktree, WorktreeHook};
+    use crate::cli::{Choose, Filter, Overrides, Selection, Worktree, WorktreeHook};
     use serde_json::json;
 
     fn render(cmd: &Command, v: &Value, json_mode: bool) -> (String, String) {
@@ -539,53 +537,5 @@ mod tests {
         assert!(!dup_esc_out.contains('\x07'));
         assert!(dup_esc_out.contains("esc\\u{1b}[31m.txt"));
         assert!(dup_esc_out.contains("bad\\u{1b}]52;c;YQ==\\u{7}.txt"));
-    }
-
-    #[test]
-    fn print_adr_formats_check_and_status_outputs() {
-        use crate::cli::{Adr as AdrCli, AdrStatusArg};
-
-        let (out, err) = render(
-            &Command::Adr(AdrCli {
-                dir: None,
-                command: AdrCommand::Status {
-                    id: "20261222-new".into(),
-                    status: AdrStatusArg::Accepted,
-                    no_cascade: false,
-                },
-            }),
-            &json!({
-                "id": "20261222-new",
-                "path": "docs/adr/20261222-new.md",
-                "status": "accepted",
-                "superseded": ["20260101-old"]
-            }),
-            false,
-        );
-        assert!(err.is_empty());
-        assert!(out.contains("Updated 20261222-new to accepted"));
-        assert!(out.contains("Marked 20260101-old as superseded"));
-
-        let (out, err) = render(
-            &Command::Adr(AdrCli {
-                dir: None,
-                command: AdrCommand::Check {
-                    paths: vec![],
-                    diff: false,
-                    schema_only: false,
-                },
-            }),
-            &json!({
-                "ok": false,
-                "adrCount": 1,
-                "checkedFiles": 2,
-                "schemaErrors": [{"id": "a", "path": "docs/adr/a.md", "message": "missing date"}],
-                "ruleViolations": [{"adrId": "a", "file": "src/x.ts", "line": 4, "kind": "forbid", "message": "No direct ORM"}]
-            }),
-            false,
-        );
-        assert!(out.is_empty());
-        assert!(err.contains("schema  a (docs/adr/a.md): missing date"));
-        assert!(err.contains("rule  a  src/x.ts:4  No direct ORM (forbid)"));
     }
 }

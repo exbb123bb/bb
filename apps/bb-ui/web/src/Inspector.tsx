@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
 import { Button } from "./components/ui/button";
 
-export const tabs = ["Changes", "Review", "ADRs"] as const;
+export const tabs = ["Changes", "Review"] as const;
 export type InspectorTab = (typeof tabs)[number];
 
 export type Inspection = {
@@ -10,13 +10,11 @@ export type Inspection = {
   scope: string;
   files: { path: string; status: string }[];
   findings: { id: string; title: string; body: string; mark: string; file?: string; line?: number }[];
-  decisions: { title: string; status: string }[];
 };
 
 const empty = {
   Changes: "No changes in this comparison.",
   Review: "No findings for this comparison. Run a review in bb to see results here.",
-  ADRs: "No matching decisions.",
 };
 
 type Props = {
@@ -115,16 +113,6 @@ export function Inspector({ path, file, tab, data, onTab, onFile, onDecide, onEr
                 );
               })
             : !data.error && <p>{empty.Review}</p>)}
-        {data &&
-          tab === "ADRs" &&
-          (data.decisions.length
-            ? data.decisions.map((decision) => (
-                <div className="card" key={decision.title}>
-                  <small>{decision.status}</small>
-                  {decision.title}
-                </div>
-              ))
-            : !data.error && <p>{empty.ADRs}</p>)}
       </section>
     </article>
   );

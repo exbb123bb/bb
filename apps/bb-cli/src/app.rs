@@ -1,4 +1,3 @@
-mod adr;
 mod worktree;
 
 use crate::{
@@ -24,9 +23,6 @@ pub fn dispatch(args: &Cli) -> Result<(Value, bool)> {
     let ok = |v| Ok((v, true));
     if let Command::Worktree(w) = cmd {
         return worktree::dispatch(w, args.json);
-    }
-    if let Command::Adr(a) = cmd {
-        return adr::dispatch(a, args.mode.map(Into::into));
     }
     if let Command::Config(c) = cmd {
         let db = Db::open()?;
@@ -178,23 +174,20 @@ pub fn dispatch(args: &Cli) -> Result<(Value, bool)> {
         let Command::Findings(Findings::List(filter)) = cmd else {
             unreachable!();
         };
-        // Overlap git diff, reviewers loading, ADR cache, review records, and untracked checks.
+        // Overlap git diff, reviewers loading, review records, and untracked checks.
         let need_untracked = target.mode.includes_working_tree();
-        let (ctx_res, agents_res, adr_cache, untracked_files_res, records_res) =
-            std::thread::scope(|s| {
-                let h_ctx = s.spawn(|| status::context(&db, target.clone(), agent.clone(), false));
-                let h_agents = s.spawn(|| reviewers::list(&repo, &agent.runner));
-                let h_adr = s.spawn(|| crate::adr::AdrCache::load(&repo));
-                let h_untracked = need_untracked.then(|| s.spawn(|| git::untracked_files(&repo)));
-                let recs = store.comparison_records(false);
-                (
-                    h_ctx.join().unwrap(),
-                    h_agents.join().unwrap(),
-                    h_adr.join().unwrap(),
-                    h_untracked.map_or_else(|| Ok(Vec::new()), |h| h.join().unwrap()),
-                    recs,
-                )
-            });
+        let (ctx_res, agents_res, untracked_files_res, records_res) = std::thread::scope(|s| {
+            let h_ctx = s.spawn(|| status::context(&db, target.clone(), agent.clone(), false));
+            let h_agents = s.spawn(|| reviewers::list(&repo, &agent.runner));
+            let h_untracked = need_untracked.then(|| s.spawn(|| git::untracked_files(&repo)));
+            let recs = store.comparison_records(false);
+            (
+                h_ctx.join().unwrap(),
+                h_agents.join().unwrap(),
+                h_untracked.map_or_else(|| Ok(Vec::new()), |h| h.join().unwrap()),
+                recs,
+            )
+        });
         let ctx = ctx_res?;
         let agents = agents_res?;
         let untracked_files = untracked_files_res?;
@@ -216,7 +209,6 @@ pub fn dispatch(args: &Cli) -> Result<(Value, bool)> {
                 records,
                 unavailable: &unavailable,
                 untracked_files: &untracked_files,
-                adr_cache: &adr_cache,
             },
         )?;
         return Ok((data, true));

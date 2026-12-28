@@ -54,8 +54,6 @@ jobs:
       - name: Build debug binary
         run: cargo build --locked
 
-      - name: Check ADRs
-        run: ./target/debug/bb adr check
 
       - name: Build release binary
         run: cargo build --release --locked

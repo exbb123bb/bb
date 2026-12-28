@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "Shared Git worktree, ADR, and review operations"
+description = "Shared Git worktree and review operations"
 
 [features]
 test-support = []

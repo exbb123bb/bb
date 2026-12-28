@@ -2,14 +2,13 @@
 
 [![CI](https://github.com/exbb123bb/bb/actions/workflows/ci.yml/badge.svg)](https://github.com/exbb123bb/bb/actions/workflows/ci.yml)
 
-A fast, single-binary Rust CLI and terminal UI for Git worktrees, changes, Architecture Decision Records (ADRs), and AI-assisted code reviews.
+A fast, single-binary Rust CLI and terminal UI for Git worktrees, changes, and AI-assisted code reviews.
 
 - **Worktrees**: create, open, merge, and clean up linked Git worktrees with `.worktreeinclude` support and post-checkout hooks.
 - **Files & Changes**: browse repository files with syntax preview, stage/unstage lines or hunks, resolve merge conflicts, and commit from the TUI.
-- **Decision Records (ADRs)**: manage Git-native Markdown ADRs in `docs/adr/` with scope matching and deterministic regex/path rules.
 - **AI Code Reviews & Fixes**: run custom Markdown-defined reviewers using Claude, Codex, or AGY, triage findings (queue, dismiss, annotate), and launch interactive or headless fix sessions.
 
-Worktrees, Files, Changes, and ADRs require only Git except for merging with a GitHub origin, which also requires an authenticated GitHub CLI (`gh`). AI reviews and fixes require at least one authenticated provider CLI (`claude`, `codex`, or `agy`).
+Worktrees, Files, and Changes require only Git except for merging with a GitHub origin, which also requires an authenticated GitHub CLI (`gh`). AI reviews and fixes require at least one authenticated provider CLI (`claude`, `codex`, or `agy`).
 
 For the macOS desktop client, see [bbui](apps/bb-ui/README.md).
 
@@ -204,34 +203,6 @@ Every `bb worktree` subcommand supports `--json` and returns machine-readable er
 
 After success bb removes the worktree and deletes the local branch unless you pass `--keep-branch`.
 
-### Manage decision records (ADRs)
-
-ADRs live as Git-native Markdown files in `docs/adr/` (overrideable with `--dir` or `BB_ADR_DIR`), named `YYYYMMDD-<slug>.md` so parallel worktrees do not collide on sequence numbers.
-
-```sh
-bb adr init
-bb adr new "Use repository classes for DB access" --scope "src/api/**" --tag database --author "agent:claude-code"
-bb adr list
-bb adr list --all --tag database --query repository
-bb adr show 20261222-use-repository-classes-for-db-access
-bb adr match src/api/users.ts --full
-bb adr match --diff --mode branch --json
-bb adr status 20261222-use-repository-classes-for-db-access accepted
-bb adr check
-bb adr check --diff --json
-```
-
-Each ADR uses YAML frontmatter (`status`, `date`, `scope`, `tags`, `author`, `supersedes`, optional `rules`) and required Markdown sections (`Context`, `Decision`, `Rejected Alternatives`). An empty `scope` makes the ADR repo-wide. Transitioning an ADR to `accepted` automatically marks any ADRs in `supersedes` as `superseded` (pass `--no-cascade` to skip).
-
-Optional in-process `rules` on `accepted` ADRs are enforced by `bb adr check` without executing shell commands:
-
-- `forbid: <regex>` — fails when any line in matching files matches the regex
-- `require: <regex>` — fails when a matching file does not match the regex
-- `forbid-path: <glob>` — fails when any matching file path matches the glob
-- Optional `paths: [...]` (defaults to ADR `scope` or `**`), `exclude: [...]`, and `message: "..."`
-
-When a repository has an ADR directory, `bb review` injects matching `accepted` ADR summaries (and any deterministic rule violations on changed files) into reviewer prompts and enables `reviewer-adr`. Repositories without an ADR directory skip `reviewer-adr` automatically.
-
 ### Custom reviewers
 
 `bb` discovers reviewer Markdown files with `ai-review: reviewer` in their YAML frontmatter from:
@@ -362,7 +333,6 @@ cargo fmt --all -- --check
 cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --workspace --locked --all-targets
 cargo build --locked
-./target/debug/bb adr check
 ```
 
 The workspace tests require Git, Bash, and Python 3 for the PTY harness and a fake provider.
@@ -375,5 +345,5 @@ are in the [bbui guide](apps/bb-ui/README.md).
 
 - [bb-cli](apps/bb-cli) builds the `bb` executable and owns argument parsing, command dispatch, text and JSON output, and exit codes.
   Its [`ui` module](apps/bb-cli/src/ui) owns terminal rendering, input, and session state.
-- [bb-core](crates/bb-core) provides shared operations for Git, worktrees, ADRs, changes, reviews, and jobs. It also owns storage, provider protocols, and terminal host adapters.
+- [bb-core](crates/bb-core) provides shared operations for Git, worktrees, changes, reviews, and jobs. It also owns storage, provider protocols, and terminal host adapters.
 - [bb-ui](apps/bb-ui) is the macOS desktop client. It invokes `bb` with `--json` for shared operations and has a separate Tauri build and lockfile.

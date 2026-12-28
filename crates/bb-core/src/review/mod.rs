@@ -7,8 +7,8 @@ use crate::domain::{Context, now};
 use crate::providers::{Provider, Request, SessionStrategy};
 use crate::reviewers::Reviewer;
 use anyhow::{Result, bail};
-pub(crate) use plan::is_reviewer_eligible;
-use plan::{Job, prepare, reserve, should_skip_reviewer, signature_with_cache};
+pub(crate) use plan::signature_for;
+use plan::{Job, prepare, reserve, should_skip_reviewer};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -20,25 +20,8 @@ use uuid::Uuid;
 
 const WARMUP_TIMEOUT: u64 = 120_000;
 
-pub fn current_with_cache(
-    ctx: &Context,
-    reviewer: &Reviewer,
-    hash: &str,
-    config: &str,
-    diff_paths: &[String],
-    adr_cache: &crate::adr::AdrCache,
-) -> bool {
-    hash == ctx.hash && config == signature_with_cache(ctx, reviewer, diff_paths, adr_cache)
-}
-
-pub fn signature_for_diff(
-    agent: &crate::domain::Agent,
-    reviewer: &Reviewer,
-    diff_paths: &[String],
-    adr_cache: &crate::adr::AdrCache,
-) -> String {
-    let adr_fp = adr_cache.fingerprint(diff_paths);
-    plan::signature_for_adr(agent, reviewer, &adr_fp)
+pub fn current(ctx: &Context, reviewer: &Reviewer, hash: &str, config: &str) -> bool {
+    hash == ctx.hash && config == signature_for(&ctx.agent, reviewer)
 }
 
 struct Batch {
@@ -203,7 +186,7 @@ impl Batch {
         {
             bail!("{error}");
         }
-        if should_skip_reviewer(ctx, job.name(), &job.exclude) {
+        if should_skip_reviewer(ctx, &job.exclude) {
             return reconcile::save(ctx, job, Vec::new(), None);
         }
         if !ctx.store.review_phase(&[&job.lease], "Reviewing")? {
@@ -285,7 +268,7 @@ pub async fn run(ctx: &Context, reviewers: Vec<Reviewer>, force: bool) -> Result
     let reservations: Vec<_> = jobs.iter().map(|job| job.lease.clone()).collect();
     let has_paths = jobs
         .iter()
-        .any(|job| !should_skip_reviewer(ctx, job.name(), &job.exclude));
+        .any(|job| !should_skip_reviewer(ctx, &job.exclude));
     let provider = Provider::new(&ctx.target.repo, &ctx.agent, has_paths).await;
     let batch = Arc::new(Batch {
         ctx: ctx.clone(),
@@ -300,7 +283,7 @@ pub async fn run(ctx: &Context, reviewers: Vec<Reviewer>, force: bool) -> Result
         if batch.provider.can_fork()
             && job.resume.is_none()
             && job.reviewer.sections_error.is_none()
-            && !should_skip_reviewer(ctx, job.name(), &job.exclude)
+            && !should_skip_reviewer(ctx, &job.exclude)
         {
             let mut exclude = job.exclude.clone();
             exclude.sort();

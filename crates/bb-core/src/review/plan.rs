@@ -1,6 +1,6 @@
 use crate::domain::{Agent, Context, Target, now};
 use crate::jobs::JobLease;
-use crate::{adr, git, reviewers::Reviewer};
+use crate::{git, reviewers::Reviewer};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -33,63 +33,20 @@ impl Job {
     }
 }
 
-pub(super) fn signature_for_adr(
-    agent: &Agent,
-    reviewer: &Reviewer,
-    adr_fingerprint: &str,
-) -> String {
-    let inputs = if adr_fingerprint.is_empty() {
-        json!([
-            agent.runner,
-            agent.model,
-            agent.effort,
-            reviewer.prompt,
-            reviewer.sections,
-            reviewer.ignore_paths
-        ])
-    } else {
-        json!([
-            agent.runner,
-            agent.model,
-            agent.effort,
-            reviewer.prompt,
-            reviewer.sections,
-            reviewer.ignore_paths,
-            adr_fingerprint
-        ])
-    };
+pub(crate) fn signature_for(agent: &Agent, reviewer: &Reviewer) -> String {
+    let inputs = json!([
+        agent.runner,
+        agent.model,
+        agent.effort,
+        reviewer.prompt,
+        reviewer.sections,
+        reviewer.ignore_paths
+    ]);
     crate::hex::encode(&Sha256::digest(inputs.to_string()))
 }
 
-pub(super) fn signature_with_cache(
-    ctx: &Context,
-    reviewer: &Reviewer,
-    diff_paths: &[String],
-    adr_cache: &adr::AdrCache,
-) -> String {
-    let adr_fp = if reviewer.ignore_paths.is_empty() {
-        adr_cache.fingerprint(diff_paths)
-    } else {
-        let exclude = crate::glob::GlobSet::compile(&reviewer.ignore_paths);
-        let filtered: Vec<String> = diff_paths
-            .iter()
-            .filter(|p| !exclude.is_match(p))
-            .cloned()
-            .collect();
-        adr_cache.fingerprint(&filtered)
-    };
-    signature_for_adr(&ctx.agent, reviewer, &adr_fp)
-}
-
-pub(crate) fn is_reviewer_eligible(reviewer_name: &str, has_adr_dir: bool) -> bool {
-    reviewer_name != "reviewer-adr" || has_adr_dir
-}
-
-pub(super) fn should_skip_reviewer(ctx: &Context, reviewer_name: &str, exclude: &[String]) -> bool {
-    if git::paths(&ctx.diff, exclude).is_empty() {
-        return true;
-    }
-    !is_reviewer_eligible(reviewer_name, adr::has_adr_dir(&ctx.target.repo))
+pub(super) fn should_skip_reviewer(ctx: &Context, exclude: &[String]) -> bool {
+    git::paths(&ctx.diff, exclude).is_empty()
 }
 
 pub(super) fn reserve(
@@ -99,16 +56,9 @@ pub(super) fn reserve(
     batch: &str,
     started_at: u64,
 ) -> Result<Vec<Job>> {
-    let diff_paths = git::paths(&ctx.diff, &[]);
-    let adr_cache = adr::AdrCache::load(&ctx.target.repo);
     let candidates: Vec<_> = reviewers
         .iter()
-        .map(|reviewer| {
-            (
-                reviewer.name.clone(),
-                signature_with_cache(ctx, reviewer, &diff_paths, &adr_cache),
-            )
-        })
+        .map(|reviewer| (reviewer.name.clone(), signature_for(&ctx.agent, reviewer)))
         .collect();
     let reserved = ctx.store.reserve_reviews(
         &candidates,
@@ -208,10 +158,6 @@ mod tests {
         }
     }
 
-    fn signature_for(agent: &Agent, reviewer: &Reviewer) -> String {
-        signature_for_adr(agent, reviewer, "")
-    }
-
     fn current_for(
         agent: &Agent,
         expected_hash: &str,
@@ -264,9 +210,6 @@ mod tests {
         assert!(current_for(&agent, "h1", &base_rev, "h1", &sig));
         assert!(!current_for(&agent, "h1", &base_rev, "h2", &sig));
         assert!(!current_for(&agent, "h1", &base_rev, "h1", "other"));
-
-        assert_eq!(signature_for_adr(&agent, &base_rev, ""), sig);
-        assert_ne!(signature_for_adr(&agent, &base_rev, "adr-hash-1"), sig);
     }
 
     #[test]

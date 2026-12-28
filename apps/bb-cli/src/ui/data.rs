@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    adr, config,
+    config,
     domain::{Agent, Context, Target},
     domain::{Filter, Overrides, Role},
     git::DiffSummary,
@@ -87,7 +87,6 @@ pub struct Source {
     agents: Vec<reviewers::Reviewer>,
     contexts: Vec<(Mode, Result<Context>)>,
     untracked_files: Vec<String>,
-    adr_cache: adr::AdrCache,
     review: Agent,
     fix: Agent,
 }
@@ -99,24 +98,20 @@ impl Source {
         let fix = config::resolve(db, Role::Fix, &Overrides::default())?;
         let head_ref = head.as_deref();
 
-        // Resolve targets, reviewers, untracked working-tree files, and ADR index in parallel.
-        let (branch_target, last_target, agents, untracked_files, adr_cache) =
-            std::thread::scope(|s| {
-                let h_branch =
-                    s.spawn(|| git::target_at_head(&repo, &branch, Mode::Branch, head_ref));
-                let h_last =
-                    s.spawn(|| git::target_at_head(&repo, &branch, Mode::LastCommit, head_ref));
-                let h_agents = s.spawn(|| reviewers::list(&repo, &review.runner));
-                let h_untracked = s.spawn(|| git::untracked_files(&repo));
-                let adr_cache = adr::AdrCache::load(&repo);
-                (
-                    h_branch.join().unwrap(),
-                    h_last.join().unwrap(),
-                    h_agents.join().unwrap(),
-                    h_untracked.join().unwrap(),
-                    adr_cache,
-                )
-            });
+        // Resolve targets, reviewers, untracked working-tree files in parallel.
+        let (branch_target, last_target, agents, untracked_files) = std::thread::scope(|s| {
+            let h_branch = s.spawn(|| git::target_at_head(&repo, &branch, Mode::Branch, head_ref));
+            let h_last =
+                s.spawn(|| git::target_at_head(&repo, &branch, Mode::LastCommit, head_ref));
+            let h_agents = s.spawn(|| reviewers::list(&repo, &review.runner));
+            let h_untracked = s.spawn(|| git::untracked_files(&repo));
+            (
+                h_branch.join().unwrap(),
+                h_last.join().unwrap(),
+                h_agents.join().unwrap(),
+                h_untracked.join().unwrap(),
+            )
+        });
         let agents = agents?;
         let untracked_files = untracked_files?;
         let uncommitted_target = git::target_at_head(&repo, &branch, Mode::Uncommitted, head_ref);
@@ -182,7 +177,6 @@ impl Source {
             agents,
             contexts,
             untracked_files,
-            adr_cache,
             review,
             fix,
         })
@@ -233,7 +227,6 @@ impl Source {
                             records,
                             unavailable: &unavailable,
                             untracked_files: &self.untracked_files,
-                            adr_cache: &self.adr_cache,
                         },
                     )?
                 }

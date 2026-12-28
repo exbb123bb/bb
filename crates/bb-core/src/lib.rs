@@ -1,4 +1,3 @@
-pub mod adr;
 pub mod changes;
 pub mod config;
 pub mod domain;

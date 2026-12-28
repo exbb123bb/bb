@@ -102,8 +102,6 @@ pub enum Command {
     /// Manage Git worktrees, includes and hooks
     #[command(subcommand, visible_alias = "wt")]
     Worktree(Worktree),
-    /// Manage Architecture Decision Records (ADRs)
-    Adr(Adr),
 }
 
 #[derive(Args, Default)]
@@ -356,110 +354,6 @@ pub enum WorktreeHook {
     Disable,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub enum AdrStatusArg {
-    Proposed,
-    Accepted,
-    Deprecated,
-    Superseded,
-}
-
-#[derive(Args)]
-pub struct Adr {
-    /// Override the ADR directory (defaults to BB_ADR_DIR or docs/adr)
-    #[arg(long, global = true)]
-    pub dir: Option<String>,
-    #[command(subcommand)]
-    pub command: AdrCommand,
-}
-
-#[derive(Subcommand)]
-pub enum AdrCommand {
-    /// Initialize the ADR directory and print an AGENTS.md snippet
-    Init,
-    /// Create a new ADR Markdown file
-    New {
-        /// Short title for the decision
-        title: String,
-        /// Initial status (defaults to proposed)
-        #[arg(long, value_enum, default_value_t = AdrStatusArg::Proposed)]
-        status: AdrStatusArg,
-        /// Decision date in YYYY-MM-DD format (defaults to today UTC)
-        #[arg(long)]
-        date: Option<String>,
-        /// Repeatable path globs this ADR governs (empty = repo-wide)
-        #[arg(long = "scope")]
-        scope: Vec<String>,
-        /// Repeatable tags
-        #[arg(long = "tag")]
-        tags: Vec<String>,
-        /// Author identifier (e.g. human:name or agent:claude-code)
-        #[arg(long)]
-        author: Option<String>,
-        /// Repeatable ADR IDs this decision supersedes
-        #[arg(long = "supersedes")]
-        supersedes: Vec<String>,
-        /// Read Markdown body from a file (or '-' for stdin)
-        #[arg(long)]
-        body_file: Option<String>,
-    },
-    /// List ADRs (defaults to accepted)
-    List {
-        /// Include ADRs of all statuses
-        #[arg(long, conflicts_with = "status")]
-        all: bool,
-        /// Filter by one or more statuses
-        #[arg(long, value_enum)]
-        status: Vec<AdrStatusArg>,
-        /// Filter by tag
-        #[arg(long)]
-        tag: Option<String>,
-        /// Filter by case-insensitive substring in ID, title, or body
-        #[arg(long)]
-        query: Option<String>,
-    },
-    /// Show full details and body of one ADR
-    Show {
-        /// Exact ID or unique prefix/substring
-        id: String,
-    },
-    /// Find accepted ADRs governing the given paths or current diff
-    Match {
-        /// Repo-relative file paths to match
-        #[arg(conflicts_with = "diff")]
-        paths: Vec<String>,
-        /// Match against changed paths in the current Git comparison
-        #[arg(long)]
-        diff: bool,
-        /// Include full Markdown bodies and rules
-        #[arg(long)]
-        full: bool,
-    },
-    /// Transition an ADR's status
-    Status {
-        /// Exact ID or unique prefix/substring
-        id: String,
-        /// New status
-        #[arg(value_enum)]
-        status: AdrStatusArg,
-        /// Do not mark superseded ADRs as superseded when accepting
-        #[arg(long)]
-        no_cascade: bool,
-    },
-    /// Validate ADR frontmatter, graph integrity, and executable rules
-    Check {
-        /// Restrict rule checks to explicit repo-relative paths
-        #[arg(conflicts_with_all = ["diff", "schema_only"])]
-        paths: Vec<String>,
-        /// Restrict rule checks to changed files in the current Git comparison
-        #[arg(long, conflicts_with = "schema_only")]
-        diff: bool,
-        /// Validate ADR metadata and links only; skip code rule scanning
-        #[arg(long)]
-        schema_only: bool,
-    },
-}
-
 impl From<&Overrides> for bb_core::domain::Overrides {
     fn from(value: &Overrides) -> Self {
         Self {
@@ -597,10 +491,6 @@ mod tests {
             &["bb", "config", "get", "review", "--options"],
             &["bb", "worktree", "add", "feat", "--print-path", "--json"],
             &["bb", "config", "set", "review", "--runner", "bogus"],
-            &["bb", "adr", "list", "--all", "--status", "accepted"],
-            &["bb", "adr", "match", "--diff", "src/a.rs"],
-            &["bb", "adr", "check", "--diff", "--schema-only"],
-            &["bb", "adr", "status", "20261222-test", "bogus"],
         ];
         for args in invalid {
             assert!(

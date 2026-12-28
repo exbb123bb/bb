@@ -103,7 +103,6 @@ impl CompiledGlob {
             kind: GlobKind::General(tokens),
         })
     }
-
     #[inline]
     pub fn is_match_normalized(&self, path: &str) -> bool {
         match &self.kind {
@@ -178,13 +177,12 @@ fn match_tokens(tokens: &[Token], text: &str) -> bool {
     }
 }
 
-pub fn compile(glob: &str) -> Result<CompiledGlob, String> {
-    CompiledGlob::compile(glob)
-}
-
 #[cfg(test)]
 pub fn compile_all(globs: &[String]) -> Vec<CompiledGlob> {
-    globs.iter().filter_map(|glob| compile(glob).ok()).collect()
+    globs
+        .iter()
+        .filter_map(|glob| CompiledGlob::compile(glob).ok())
+        .collect()
 }
 
 #[derive(Clone, Debug, Default)]
@@ -199,10 +197,6 @@ impl GlobSet {
         Self(patterns)
     }
 
-    pub fn from_compiled(patterns: Vec<CompiledGlob>) -> Self {
-        Self(patterns)
-    }
-
     #[inline]
     pub fn is_match(&self, path: &str) -> bool {
         if self.0.is_empty() {
@@ -210,11 +204,6 @@ impl GlobSet {
         }
         let normalized = path.trim_start_matches("./").trim_start_matches('/');
         self.0.iter().any(|g| g.is_match_normalized(normalized))
-    }
-
-    #[inline]
-    pub fn is_match_normalized(&self, path: &str) -> bool {
-        self.0.iter().any(|g| g.is_match_normalized(path))
     }
 }
 
@@ -252,7 +241,7 @@ mod tests {
 
     #[test]
     fn compile_rejects_empty_glob() {
-        assert!(compile("").is_err());
-        assert!(compile("   ").is_err());
+        assert!(CompiledGlob::compile("").is_err());
+        assert!(CompiledGlob::compile("   ").is_err());
     }
 }
