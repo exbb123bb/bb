@@ -184,6 +184,7 @@ cd "$(bb worktree add feat/auth --print-path)"
 bb worktree open [path|branch] [--app rex|herdr]
 bb worktree merge [path|branch] [--keep-branch]
 bb worktree remove feat/auth --delete-branch
+bb wt remove 'learn*'
 bb worktree prune
 bb worktree status
 bb worktree conflicts [path|branch]
@@ -192,6 +193,8 @@ bb worktree hook install | enable | disable
 ```
 
 Every `bb worktree` subcommand supports `--json` and returns machine-readable error codes (`dirty_worktree`, `locked_worktree`, `destination_exists`, `ambiguous_remote`, etc.) on actionable failures. New worktrees default to `~/.worktrees/<repo>/<branch>` (replacing `/` with `-`), start from the main checkout's `HEAD`, and copy missing gitignored files matching `.worktreeinclude` without overwriting existing files or symlinks.
+
+`bb wt remove 'learn*'` removes linked worktrees whose branch names match the quoted glob. Exact worktree paths and branch names take precedence. Use `*` for any number of characters within a branch name segment, `?` for one, and `**` to match across slashes. The command attempts each match with the usual removal safeguards and flags. A failed removal or branch deletion makes the command exit nonzero, even when other removals succeed. With `--json`, glob removal returns a `results` array with one record per match. A removal failure includes `removed: false`, an `error` message, and a `code` when available. A glob with no matches returns `not_a_worktree`.
 
 `bb worktree conflicts` checks worktree pairs for overlapping tracked changes and structural rename/path conflicts, simulating merges with `git merge-tree --write-tree`. Each checkout is compared as one isolated snapshot using the working-tree contents of tracked paths (including staged additions) via temporary indexes and temporary Git objects, leaving every checkout, real index, and real object database untouched. Definitive results are cached per repository by both snapshots, merge base(s), and effective merge configuration in the main checkout's `.bb/cache/conflicts.json` (bypassed when external `merge.*.driver` drivers are configured); pairs involving the selected worktree are compared first, untracked files are excluded from simulation with non-ignored untracked paths listed separately, and missing history or unsupported merge simulations are reported as `unknown`.
 

@@ -289,17 +289,26 @@ pub(super) fn print(
             }
         }
         Worktree::Remove { .. } => {
-            writeln!(out, "Removed worktree {}", text(&v["path"]))?;
-            if v["branch_deleted"] == true
-                && let Some(branch) = v["branch"].as_str()
-            {
-                writeln!(out, "Deleted branch {branch}")?;
-            }
-            if let Some(e) = v["branch_delete_error"].as_str() {
-                writeln!(err, "Kept branch {}: {e}", text(&v["branch"]))?;
-            }
-            if let Some(e) = v["tab_close_error"].as_str() {
-                writeln!(err, "Could not close the worktree tab: {e}")?;
+            let results = v["results"]
+                .as_array()
+                .map_or_else(|| std::slice::from_ref(v), Vec::as_slice);
+            for result in results {
+                if let Some(error) = result["error"].as_str() {
+                    writeln!(err, "Could not remove {}: {error}", text(&result["path"]))?;
+                    continue;
+                }
+                writeln!(out, "Removed worktree {}", text(&result["path"]))?;
+                if result["branch_deleted"] == true
+                    && let Some(branch) = result["branch"].as_str()
+                {
+                    writeln!(out, "Deleted branch {branch}")?;
+                }
+                if let Some(e) = result["branch_delete_error"].as_str() {
+                    writeln!(err, "Kept branch {}: {e}", text(&result["branch"]))?;
+                }
+                if let Some(e) = result["tab_close_error"].as_str() {
+                    writeln!(err, "Could not close the worktree tab: {e}")?;
+                }
             }
         }
         Worktree::Prune => {

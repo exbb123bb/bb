@@ -61,7 +61,7 @@ pub fn dispatch(cmd: &Worktree, json_output: bool) -> Result<(Value, bool)> {
             force,
             delete_branch,
         } => {
-            let (res, ok) = remove::remove(path, *force, *delete_branch)?;
+            let (res, ok) = remove::remove_target(path, *force, *delete_branch)?;
             Ok((json!(res), ok))
         }
         Worktree::Prune => Ok((json!(remove::prune()?), true)),
