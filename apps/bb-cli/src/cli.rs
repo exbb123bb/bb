@@ -309,7 +309,7 @@ pub enum Worktree {
     /// Removing the checkout deletes its reviews, findings and notes even if you keep the branch.
     #[command(visible_alias = "rm")]
     Remove {
-        /// Worktree path or branch name
+        /// Worktree path, branch name, or quoted branch glob (e.g. 'learn*')
         path: String,
         /// Discard uncommitted changes
         #[arg(short, long)]

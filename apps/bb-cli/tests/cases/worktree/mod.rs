@@ -204,6 +204,47 @@ fn matching_remote_branches_require_an_explicit_remote_when_ambiguous() {
 }
 
 #[test]
+fn remove_branch_glob_reports_successes_and_failures() {
+    let repo = fixture("rm-glob");
+    let clean = repo.bb(["wt", "add", "--no-open", "learn-one"]);
+    let dirty = repo.bb(["wt", "add", "--no-open", "learn-two"]);
+    let other = repo.bb(["wt", "add", "--no-open", "other"]);
+    let clean_path = Path::new(clean["path"].as_str().unwrap());
+    let dirty_path = Path::new(dirty["path"].as_str().unwrap());
+    write(dirty_path.join("untracked.txt"), "dirty\n");
+
+    let (_, report) = repo.fail(["wt", "remove", "learn*"]);
+    let results = report["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
+    assert!(
+        results
+            .iter()
+            .any(|r| r["branch"] == "learn-one" && r["removed"] == true)
+    );
+    assert!(
+        results
+            .iter()
+            .any(|r| r["branch"] == "learn-two" && r["code"] == "dirty_worktree")
+    );
+    assert!(!clean_path.exists());
+    assert!(dirty_path.exists());
+    assert!(Path::new(other["path"].as_str().unwrap()).exists());
+    assert!(repo.path.exists());
+    assert_eq!(
+        repo.git(["branch", "--list", "learn-one"]).trim(),
+        "learn-one"
+    );
+
+    let report = repo.bb(["wt", "rm", "learn*", "--force", "--delete-branch"]);
+    assert_eq!(report["results"][0]["branch_deleted"], true);
+    assert!(!dirty_path.exists());
+    assert_eq!(
+        repo.fail(["wt", "remove", "learn*"]).1["code"],
+        "not_a_worktree"
+    );
+}
+
+#[test]
 fn remove_guards_main_dirty_locked_unmerged_and_prunable_worktrees() {
     let repo = fixture("rm-app");
     assert_eq!(

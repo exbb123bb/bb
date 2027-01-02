@@ -72,6 +72,87 @@ pub fn remove(path: &str, force: bool, delete_branch: bool) -> Result<(RemoveRes
     remove_in(&cwd, path, force, delete_branch)
 }
 
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum PatternRemoval {
+    Removed(RemoveResult),
+    Failed {
+        path: String,
+        branch: Option<String>,
+        removed: bool,
+        error: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        code: Option<ErrorCode>,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum RemoveReport {
+    Single(RemoveResult),
+    Batch { results: Vec<PatternRemoval> },
+}
+
+pub fn remove_target(raw: &str, force: bool, delete_branch: bool) -> Result<(RemoveReport, bool)> {
+    let cwd = current_dir()?;
+    let exact_error = match target::resolve_strict(&cwd, Some(raw)) {
+        Ok(resolved) => {
+            let (result, ok) =
+                remove_resolved(&resolved.repo, resolved.worktree, force, delete_branch)?;
+            return Ok((RemoveReport::Single(result), ok));
+        }
+        Err(err) => err,
+    };
+    if !raw.contains(['*', '?'])
+        || target::resolve_path(&cwd, raw).exists()
+        || !exact_error
+            .downcast_ref::<CodedError>()
+            .is_some_and(|err| err.code == ErrorCode::NotAWorktree)
+    {
+        return Err(exact_error);
+    }
+
+    let pattern = crate::glob::CompiledGlob::compile(raw).map_err(anyhow::Error::msg)?;
+    let repo = resolve_repo(&cwd)?;
+    let mut results = Vec::new();
+    let mut ok = true;
+
+    for wt in list::list_worktrees(&repo)?.into_iter().filter(|wt| {
+        !wt.main
+            && wt
+                .branch
+                .as_deref()
+                .is_some_and(|branch| pattern.is_match_normalized(branch))
+    }) {
+        let path = wt.path.clone();
+        let branch = wt.branch.clone();
+        match remove_resolved(&repo, wt, force, delete_branch) {
+            Ok((result, success)) => {
+                ok &= success;
+                results.push(PatternRemoval::Removed(result));
+            }
+            Err(err) => {
+                ok = false;
+                results.push(PatternRemoval::Failed {
+                    path,
+                    branch,
+                    removed: false,
+                    error: err.to_string(),
+                    code: err.downcast_ref::<CodedError>().map(|err| err.code),
+                });
+            }
+        }
+    }
+
+    if results.is_empty() {
+        return Err(CodedError::err(
+            ErrorCode::NotAWorktree,
+            format!("No linked worktree branches match '{raw}'"),
+        ));
+    }
+    Ok((RemoveReport::Batch { results }, ok))
+}
+
 pub fn remove_in(
     cwd: &Path,
     path: &str,
