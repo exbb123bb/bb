@@ -53,6 +53,26 @@ For these releases, the workflow adds its run number to the patch version in `Ca
 
 bb keeps its state in the repository. Each worktree has a self-ignoring `.bb/` directory. **Removing the worktree removes its findings, notes and usage.** See [Storage](#storage) for the file layout and upgrade behavior.
 
+### Tab completion
+
+Add the line for your shell to its startup file, then start a new shell:
+
+```sh
+# Zsh (~/.zshrc, after compinit)
+source <(BB_COMPLETE=zsh bb)
+
+# Bash (~/.bashrc)
+eval "$(BB_COMPLETE=bash bb)"
+
+# Fish (~/.config/fish/config.fish)
+BB_COMPLETE=fish bb | source
+```
+
+Try `bb wt ` followed by **Tab** to list commands, `bb wt open ` to see checked-out
+branches and paths, or `bb wt add --base ` to see local and remote refs and tags.
+Both `bb wt` and `bb worktree` complete subcommands, flags and option values.
+Suggestions come from the current repository without fetching or changing it.
+
 ## Quick start
 
 1. Open the terminal UI inside any Git repository:

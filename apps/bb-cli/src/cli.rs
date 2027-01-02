@@ -1,3 +1,5 @@
+mod completion;
+
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -266,15 +268,16 @@ pub enum Worktree {
     ///
     /// New checkouts get their own .bb/ directory and ID when possible.
     Add {
+        #[arg(add = completion::branches())]
         branch: String,
         /// Starting point for a new branch
-        #[arg(long)]
+        #[arg(long, add = completion::base_refs())]
         base: Option<String>,
         /// Override the generated destination path
-        #[arg(long)]
+        #[arg(long, value_hint = clap::ValueHint::DirPath)]
         path: Option<String>,
         /// Resolve ambiguous remote branches
-        #[arg(long)]
+        #[arg(long, add = completion::remotes())]
         remote: Option<String>,
         /// Skip automatic .worktreeinclude copying
         #[arg(long)]
@@ -289,6 +292,7 @@ pub enum Worktree {
     /// Open a worktree in Rex, Herdr or the current terminal app
     Open {
         /// Worktree path or branch name (defaults to current worktree)
+        #[arg(add = completion::targets(|_| true))]
         target: Option<String>,
         /// Target application (defaults to the current app)
         #[arg(long)]
@@ -299,6 +303,7 @@ pub enum Worktree {
     /// Removing the worktree deletes its local reviews, findings and notes, even with --keep-branch.
     Merge {
         /// Worktree path or branch name (defaults to current worktree)
+        #[arg(add = completion::targets(|wt| !wt.main && !wt.locked && wt.branch.is_some()))]
         path: Option<String>,
         /// Keep the branch after merging and removing the worktree
         #[arg(long)]
@@ -310,6 +315,7 @@ pub enum Worktree {
     #[command(visible_alias = "rm")]
     Remove {
         /// Worktree path, branch name, or quoted branch glob (e.g. 'learn*')
+        #[arg(add = completion::targets(|wt| !wt.main && !wt.locked))]
         path: String,
         /// Discard uncommitted changes
         #[arg(short, long)]
@@ -325,12 +331,14 @@ pub enum Worktree {
     /// Predict merge conflicts between worktrees
     Conflicts {
         /// Prioritize comparisons involving this worktree path or branch (defaults to current worktree)
+        #[arg(add = completion::targets(|_| true))]
         target: Option<String>,
     },
     /// Copy missing ignored files matched by .worktreeinclude
     ///
     /// bb always excludes the worktree’s .bb/ directory.
     Include {
+        #[arg(value_hint = clap::ValueHint::DirPath)]
         path: Option<String>,
         /// Count matching files without copying
         #[arg(long)]

@@ -1,3 +1,4 @@
+mod completion;
 mod conflicts;
 
 use std::fs;
