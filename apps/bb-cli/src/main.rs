@@ -9,10 +9,13 @@ use bb_core::{
     store, worktree,
 };
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    clap_complete::CompleteEnv::with_factory(cli::Cli::command)
+        .var("BB_COMPLETE")
+        .complete();
     let args = cli::Cli::parse();
     let result = app::dispatch(&args);
     if let Some(token) = &args.ui_launch {
